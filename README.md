@@ -77,7 +77,7 @@ void PluginInit()
 [SEE](https://github.com/ltibm/SvenEnhancer/blob/master/MySql.md)
 
 # Requirements
-https://github.com/hzqst/metamod-fallguys
+https://github.com/metamod-svencoop/metamod-svencoop
 
 **For Linux**: asext.so
 
@@ -88,6 +88,15 @@ Shutdown server
 If metamod-fallGuys is not installed, download and install it, then copy it into the **addons** folder.
 Download latest version of **SvenEnhancer** and extrat to **svencoop** folder,
 open plugins.ini from **svencoop/addons/metamod** and put if not exists;
+
+**v1.20 and later** (new format):
+```
+lin32 addons/metamod/dlls/linux/SvenEnhancer.so
+
+win32 addons/metamod/dlls/win32/SvenEnhancer.dll
+```
+
+**Older versions:**
 ```
 win32 addons/metamod/dlls/SvenEnhancer.dll
 

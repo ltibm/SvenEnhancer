@@ -26,6 +26,53 @@ supported console/server commands
 # REST(WebRequest) Support
 [SEE](https://github.com/ltibm/SvenEnhancer/blob/master/Rest.md)
 
+# WebSocket Support
+Two-way, asynchronous client for `ws://` and `wss://`. Callbacks run on the game thread.
+[SEE](https://github.com/ltibm/SvenEnhancer/blob/master/WebSocket.md) and the [sample plugin](SamplePlugin/test_websocket.as).
+
+```angelscript
+WebSocketClient@ g_Socket;
+
+void PluginInit()
+{
+	g_Module.ScriptInfo.SetAuthor("Test");
+	g_Module.ScriptInfo.SetContactInfo("test");
+
+	@g_Socket = WebSocketClient("wss://echo.websocket.org/");
+
+	g_Socket.OnOpen(function(ws) {
+		ws.Send("plain text");
+		//sends {"event":"score","data":{...}}
+		ws.Emit("score", dictionary = {{"name", "gordon"}, {"score", 10}});
+	});
+
+	//every message, as text
+	g_Socket.OnMessage(function(ws, message) {
+		g_EngineFuncs.ServerPrint("message: " + message + "\n");
+	});
+
+	//only messages whose "event" is "score", as JValue
+	g_Socket.OnMessage("score", function(ws, data) {
+		g_EngineFuncs.ServerPrint("score: " + data.Path("/score").GetInt() + "\n");
+	});
+
+	g_Socket.OnError(function(ws, error) {
+		g_EngineFuncs.ServerPrint("error: " + error + "\n");
+	});
+
+	g_Socket.OnClose(function(ws, code, reason) {
+		g_EngineFuncs.ServerPrint("closed: " + code + " " + reason + "\n");
+	});
+
+	//reconnect unless the script itself calls Close()
+	g_Socket.AutoReconnect = true;
+	g_Socket.AutoReconnectTimeout = 5000; //ms
+	g_Socket.AutoReconnectCount = 0;      //0 = unlimited
+
+	g_Socket.Connect();
+}
+```
+
 # MySql Support
 [SEE](https://github.com/ltibm/SvenEnhancer/blob/master/MySql.md)
 

@@ -37,10 +37,12 @@ void PluginInit()
 
 	g_Socket.OnClose(function(ws, code, reason) {
 		Print("closed: " + code + " " + reason);
-		//reconnect only if the connection was lost
-		if (code == 1006)
-			g_Scheduler.SetTimeout("Connect", 5.0f);
 	});
+
+	//reconnect unless the script itself calls Close()
+	g_Socket.AutoReconnect = true;
+	g_Socket.AutoReconnectTimeout = 5000; //ms
+	g_Socket.AutoReconnectCount = 0;      //0 = unlimited
 
 	Connect();
 }

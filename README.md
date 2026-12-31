@@ -76,6 +76,15 @@ void PluginInit()
 # MySql Support
 [SEE](https://github.com/ltibm/SvenEnhancer/blob/master/MySql.md)
 
+# Changelog
+## v1.26
+- MySQL now uses the MariaDB client library that ships with the game, no extra library is needed in `se_libs`.
+- Added query parameters (`@name`, `?`) and background queries (`ExecuteAsync`) to MySQL.
+- REST and WebSocket transfers now run on a shared network thread.
+- Added the DiscordBridge plugin.
+- Fixed `SE.Voice_AdminOnly` muting admins instead of the other players.
+- Fixed memory leaks and crash risks in callbacks, message hooks, module unloading, JSON and SQLite.
+
 # Requirements
 https://github.com/metamod-svencoop/metamod-svencoop
 
@@ -88,6 +97,17 @@ Shutdown server
 If metamod-fallGuys is not installed, download and install it, then copy it into the **addons** folder.
 Download latest version of **SvenEnhancer** and extrat to **svencoop** folder,
 open plugins.ini from **svencoop/addons/metamod** and put if not exists;
+
+**v1.26 and later**:
+```
+lin32 addons/metamod/dlls/linux/SvenEnhancer.so
+
+win32 addons/metamod/dlls/win32/SvenEnhancer.dll
+
+lin64 addons/metamod/dlls/linux64/SvenEnhancer.so (untested)
+
+win64 addons/metamod/dlls/win64/SvenEnhancer.dll (untested)
+```
 
 **v1.20 and later** (new format):
 ```

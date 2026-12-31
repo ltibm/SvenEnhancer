@@ -25,6 +25,8 @@ void PluginInit()
 			InsertTest();
 			UpdateTest();
 			SelectTest();
+			ParameterTest();
+			AsyncTest();
 		}
 		else{
 			g_EngineFuncs.ServerPrint(SE.Interpolate("\r\nError {error} \r\n", {{"error", connection.GetError()}}));
@@ -52,7 +54,8 @@ void InsertTest()
 }
 void UpdateTest()
 {
-	connection.Query(SE.Interpolate("UPDATE testSvenUser SET Level = 40 WHERE Name='{name}'", {{"name", connection.Escape("SvenCoop")}}));
+	//values are escaped and quoted for you, no quotes around @name
+	connection.Query("UPDATE testSvenUser SET Level = @level WHERE Name = @name", {{"level", 40}, {"name", "SvenCoop"}});
 }
 void SelectTest()
 {
@@ -72,6 +75,51 @@ void SelectTest()
 			}
 			results.Free();
 		}
+	}
+}
+void ParameterTest()
+{
+	//? takes the keys "1", "2", ... in order, ?2 takes the key "2"
+	connection.Query("INSERT INTO testSvenUser (Name, Level) VALUES (?, ?)", {{"1", "O'Brien"}, {"2", 25}});
+
+	//Execute returns the rows directly, null means the query failed
+	array<MySqlRow@>@ rows = connection.Execute("SELECT Name, Level FROM testSvenUser WHERE Level >= @min ORDER BY Level", {{"min", 25}});
+	if(rows is null)
+	{
+		g_EngineFuncs.ServerPrint("\r\nError " + connection.GetError() + "\r\n");
+		return;
+	}
+	PrintRows("Level >= 25", rows);
+}
+void AsyncTest()
+{
+	//does not stop the game, the callback runs later
+	connection.ExecuteAsync("SELECT Name, Level FROM testSvenUser WHERE Name = ?", {{"1", "Sven"}}, @OnUsers);
+
+	//userdata is handed back to the callback
+	any@ title = any();
+	title.store(string("all users"));
+	connection.ExecuteAsync("SELECT Name, Level FROM testSvenUser ORDER BY Id", @OnUsers, title);
+
+	//pass null as callback if the result does not matter
+	connection.ExecuteAsync("UPDATE testSvenUser SET Level = Level + 1 WHERE Name = @name", {{"name", "Sven"}}, null);
+}
+void OnUsers(array<MySqlRow@>@ rows, any@ userdata = null)
+{
+	//the error is already printed to the server console
+	if(rows is null)
+		return;
+	string title = "async";
+	if(userdata !is null)
+		userdata.retrieve(title);
+	PrintRows(title, rows);
+}
+void PrintRows(const string &in title, array<MySqlRow@>@ rows)
+{
+	g_EngineFuncs.ServerPrint("\r\n" + title + ": " + rows.length() + " row(s)\r\n");
+	for(uint i = 0; i < rows.length(); i++)
+	{
+		g_EngineFuncs.ServerPrint(SE.Interpolate("Name: {name}, Level: {level}\r\n", {{"name", rows[i].GetString("Name")}, {"level", rows[i].GetInt("Level")}}));
 	}
 }
 void PluginExit()

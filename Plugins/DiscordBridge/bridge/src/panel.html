@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sven Discord Köprüsü</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #5865f2; }
+  body { font: 15px/1.45 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 20px; }
+  fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 16px; padding: 12px 16px; }
+  legend { font-weight: 600; padding: 0 6px; }
+  label.row { display: grid; grid-template-columns: 200px 1fr; gap: 10px; align-items: center; margin: 8px 0; }
+  select, input[type=text], input[type=password] { font: inherit; padding: 6px 8px; min-width: 0; }
+  button { font: inherit; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .checks label { display: inline-block; margin: 0 16px 6px 0; }
+  .role { display: grid; grid-template-columns: 170px 1fr auto auto; gap: 8px; align-items: center; margin: 8px 0; }
+  .hint { opacity: .7; font-size: 13px; }
+  .pill { display: inline-block; border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; margin-right: 6px; }
+  @media (max-width: 560px) { label.row, .role { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>Sven Co-op ↔ Discord Köprüsü</h1>
+
+<form id="login" hidden>
+  <fieldset>
+    <legend>Giriş</legend>
+    <label class="row">Panel parolası <input type="password" id="password" autocomplete="current-password" required></label>
+    <button class="primary">Giriş yap</button>
+  </fieldset>
+</form>
+
+<form id="settings" hidden>
+  <p><span class="pill" id="discordState"></span><span class="pill" id="gameState"></span></p>
+
+  <fieldset>
+    <legend>Kanallar</legend>
+    <label class="row">Discord sunucusu <select id="guildId"></select></label>
+    <label class="row">Sohbet kanalı <select id="chatChannelId" data-channel></select></label>
+    <label class="row">Log kanalı <select id="logChannelId" data-channel></select></label>
+    <label class="row">Komut kayıt kanalı <select id="auditChannelId" data-channel></select></label>
+    <label class="row">Komutlar yalnızca burada <select id="commandChannelId" data-channel></select></label>
+  </fieldset>
+
+  <fieldset class="checks">
+    <legend>Aktarılacaklar</legend>
+    <label><input type="checkbox" data-event="chat"> Oyun sohbeti</label>
+    <label><input type="checkbox" data-event="join"> Katılma</label>
+    <label><input type="checkbox" data-event="leave"> Ayrılma</label>
+    <label><input type="checkbox" data-event="map"> Harita değişimi</label>
+    <label><input type="checkbox" data-event="death"> Ölümler</label>
+    <label><input type="checkbox" data-event="server"> Bağlantı durumu</label>
+    <br>
+    <label><input type="checkbox" id="relayToGame"> Sohbet kanalındaki mesajları oyuna aktar</label>
+    <label><input type="checkbox" id="publicStatus"> /durum herkese açık</label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Rol yetkileri</legend>
+    <p class="hint">Komut adlarını virgülle ayırın (örn. <code>changelevel, kick, banid</code>).
+      <code>*</code> tüm konsol komutlarına izin verir; yalnızca tam güvendiğiniz role verin.
+      <code>/map</code> için <code>changelevel</code>, <code>/kick</code> için <code>kick</code>, ban butonları için <code>banid</code>,
+      kill butonu için <code>kill</code> yazın. Listede olmayan rol hiçbir komut çalıştıramaz.</p>
+    <div id="roles"></div>
+    <button type="button" id="addRole">+ Rol ekle</button>
+  </fieldset>
+
+  <button class="primary">Kaydet</button> <span id="message" role="status"></span>
+</form>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state;
+
+async function api(path, body) {
+  const response = await fetch(path, body && {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+  return result;
+}
+
+function fill(select, items, value, emptyText) {
+  select.replaceChildren(new Option(emptyText, ''), ...items.map((i) => new Option(i.name, i.id)));
+  // keep a saved id that Discord does not list right now, so saving does not erase it
+  if (value && !items.some((i) => i.id === value)) select.add(new Option(`bilinmiyor (${value})`, value));
+  select.value = value ?? '';
+}
+
+const guild = () => state.discord.guilds.find((g) => g.id === $('guildId').value);
+
+function addRole(role = { id: '', commands: [], say: false }) {
+  const row = document.createElement('div');
+  row.className = 'role';
+  const select = document.createElement('select');
+  fill(select, guild()?.roles ?? [], role.id, 'Rol seçin');
+  const commands = document.createElement('input');
+  commands.type = 'text';
+  commands.placeholder = 'changelevel, kick';
+  commands.value = role.commands.join(', ');
+  const say = document.createElement('input');
+  say.type = 'checkbox';
+  say.checked = role.say;
+  const sayLabel = document.createElement('label');
+  sayLabel.append(say, ' /soyle');
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.textContent = 'Sil';
+  remove.onclick = () => row.remove();
+  row.read = () => ({ id: select.value, commands: commands.value.split(',').map((c) => c.trim()).filter(Boolean), say: say.checked });
+  row.append(select, commands, sayLabel, remove);
+  $('roles').append(row);
+}
+
+function renderGuild(config) {
+  for (const select of document.querySelectorAll('[data-channel]')) {
+    fill(select, (guild()?.channels ?? []).map((c) => ({ id: c.id, name: `#${c.name}` })), config[select.id], '— yok —');
+  }
+  $('roles').replaceChildren();
+  config.roles.forEach(addRole);
+}
+
+function renderStatus() {
+  $('discordState').textContent = state.discord.ready ? `Discord: ${state.discord.tag}` : 'Discord: bağlı değil';
+  $('gameState').textContent = state.game.connected
+    ? `Oyun: bağlı ${state.game.info?.map ? `(${state.game.info.map})` : ''}` : 'Oyun: bağlı değil';
+}
+
+async function load() {
+  try {
+    state = await api('/api/state');
+  } catch (error) {
+    if (error.status !== 401) throw error;
+    $('login').hidden = false;
+    return;
+  }
+  $('login').hidden = true;
+  $('settings').hidden = false;
+  const { config } = state;
+  fill($('guildId'), state.discord.guilds, config.guildId, '— seçin —');
+  renderGuild(config);
+  for (const box of document.querySelectorAll('[data-event]')) box.checked = config.events[box.dataset.event];
+  $('relayToGame').checked = config.relayToGame;
+  $('publicStatus').checked = config.publicStatus;
+  renderStatus();
+}
+
+$('login').onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    await api('/api/login', { password: $('password').value });
+    await load();
+  } catch (error) {
+    alert(error.message);
+  }
+};
+
+// channels and roles belong to one Discord server
+$('guildId').onchange = () => renderGuild({ roles: [] });
+$('addRole').onclick = () => addRole();
+
+$('settings').onsubmit = async (event) => {
+  event.preventDefault();
+  const config = {
+    guildId: $('guildId').value,
+    relayToGame: $('relayToGame').checked,
+    publicStatus: $('publicStatus').checked,
+    events: Object.fromEntries([...document.querySelectorAll('[data-event]')].map((b) => [b.dataset.event, b.checked])),
+    roles: [...document.querySelectorAll('.role')].map((row) => row.read()),
+  };
+  for (const select of document.querySelectorAll('[data-channel]')) config[select.id] = select.value;
+  try {
+    await api('/api/config', config);
+    await load();
+    $('message').textContent = 'Kaydedildi.';
+  } catch (error) {
+    $('message').textContent = error.message;
+  }
+};
+
+setInterval(async () => {
+  if ($('settings').hidden) return;
+  try {
+    const next = await api('/api/state');
+    state.game = next.game;
+    renderStatus();
+  } catch { /* shown on the next save */ }
+}, 5000);
+
+load();
+</script>
+</body>
+</html>

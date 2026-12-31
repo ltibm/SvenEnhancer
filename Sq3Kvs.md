@@ -1,6 +1,11 @@
 # SQLiteConnection
 - SQLite support includes both synchronous and asynchronous queries
 - You can assign simple parameters by creating a dictionary object.
+- `@name` takes the value of the key `name`. `?` takes the keys `"1"`, `"2"`, ... in order, and `?2` takes the key `"2"`. Do not mix `?` and `?2` in one query. A parameter without a value is NULL.
+
+```angelscript
+connection.Execute("SELECT * FROM PlayerStats WHERE SteamID=? AND Frags>?", {{"1", "STEAM_1234567"}, {"2", 10}});
+```
 
 ```angelscript
 //Constructor

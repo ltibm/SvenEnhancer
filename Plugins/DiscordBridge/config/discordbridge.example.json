@@ -1,0 +1,6 @@
+{
+  "url": "ws://127.0.0.1:8765/game",
+  "token": "same value as GAME_TOKEN in bridge/.env",
+  "serverName": "Sven Co-op",
+  "nameColor": "green"
+}

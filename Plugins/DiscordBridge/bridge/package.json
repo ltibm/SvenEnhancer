@@ -1,0 +1,19 @@
+{
+  "name": "sven-discord-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Sven Co-op (SvenEnhancer WebSocket) <-> Discord bridge with a small settings panel",
+  "scripts": {
+    "setup": "node src/setup.js",
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "discord.js": "^14.29.0",
+    "ws": "^8.23.4"
+  }
+}

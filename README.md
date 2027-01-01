@@ -1,5 +1,5 @@
-# Sven Enhancer
-Sven Enhancer is a Metamod plugin for SvenCoop, this plugin is tested on Windows 11 and Ubuntu(With WSL).
+# SvenEnhancer
+SvenEnhancer (Sven Enhancer) is a Metamod plugin for Sven Co-op (SvenCoop) servers that adds JSON, TOML, MySQL, SQLite, REST, WebSocket and voice management features to AngelScript. It is tested on Windows 11 and Ubuntu (with WSL).
 
 supported console/server commands
 

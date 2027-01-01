@@ -63,8 +63,7 @@ inline bool AS_SetDynamicArg(asIScriptContext* ctx,
 		return ctx->SetArgObject(index, arg.objVal) >= 0;
 	if ((typeId & AS_TYPEID_STRING) && arg.type == ArgType::String)
 	{
-		CString* str = new CString();
-		str->assign(arg.strVal.c_str(), arg.strVal.size());
+		CString* str = TempString(arg.strVal);
 		return ctx->SetArgObject(index,str) >= 0;
 
 	}
@@ -372,7 +371,7 @@ inline void* Array_At(CScriptArray* array, asUINT index)
 	auto size = array->size();
 	if (size <= 0)
 		return nullptr;
-	auto elementsize = array->m_unk5;
+	auto elementsize = array->m_elementSize;
 	if (array->m_buffer == 0 || index >= array->m_buffer->size())
 	{
 		// If this is called from a script we raise a script exception

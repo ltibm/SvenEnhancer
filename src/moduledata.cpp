@@ -1,4 +1,5 @@
 #include <moduledata.h>
+#include <mysql_sven.h>
 #include <sqlite3_sven.h>
 std::vector<ModuleData*> g_ModuleData;
 std::vector<ModuleReadyData*> g_ModuleReadyData;
@@ -33,18 +34,22 @@ ModuleData* findModuleByName(std::string name)
 void deleteModuleData(asIScriptModule* module)
 {
 	SqliteConnection::CloseAllConnectionsByModule(module);
+	MySqlAsync_ForgetModule(module);
 	//Remove all register clientcmds
 	g_SE->UnregisterClientCmdsByModule(module);
 	//Remove all register servercmds
 	g_SE->UnregisterServerCmdsByModule(module);
 	g_SEEvent.ClearEventByModule(module);
-	for (const auto& key : g_ModuleData) {
+	for (auto it = g_ModuleData.begin(); it != g_ModuleData.end(); ++it) {
 
-		if (key->module == module)
-			key->Clear();
-			g_ModuleData.erase(std::remove(g_ModuleData.begin(), g_ModuleData.end(), key), g_ModuleData.end());
-			delete key;
+		if ((*it)->module == module)
+		{
+			ModuleData* data = *it;
+			data->Clear();
+			g_ModuleData.erase(it);
+			delete data;
 			break;
+		}
 	}
 	std::erase_if(g_ModuleReadyData, [module](ModuleReadyData* data) {
 		if (!data || !data->function)
@@ -75,12 +80,7 @@ void deleteModuleData(asIScriptModule* module)
 			}
 			if (remove)
 			{
-				if (req->Callback)
-				{
-					req->Callback->Release();
-					req->Callback = nullptr;
-				}
-				delete req;
+				delete req; // the destructor releases the callback and objects
 			}
 			else
 			{
@@ -145,10 +145,6 @@ void ModuleData::Clear() {
 	this->module = nullptr;
 	this->moduleName = "";
 	this->name = "";
-	for (auto& [key, value] : this->scriptCallbacks)
-	{
-		delete value;
-	}
 	for (auto& it : methodCallbacks)
 	{
 		if (it.second)
@@ -163,7 +159,7 @@ void ModuleData::Clear() {
 				if (it2.second)
 					it2.second->Release();
 			}
-			it.second->clear();
+			delete it.second;
 		}
 	}
 	this->scriptCallbacks.clear();

@@ -24,6 +24,9 @@ public:
     decltype(&curl_free) _curl_free;
     decltype(&curl_slist_append) _curl_slist_append;
     decltype(&curl_multi_wait) _curl_multi_wait;
+    decltype(&curl_easy_send) _curl_easy_send;
+    decltype(&curl_easy_recv) _curl_easy_recv;
+    decltype(&curl_easy_strerror) _curl_easy_strerror;
 };
 extern CurlTable CurlFn;
 #ifdef WIN32

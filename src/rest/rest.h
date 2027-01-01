@@ -14,7 +14,6 @@ class InternalRequest;
 extern std::vector<RestClient*> g_RestClients;
 extern std::mutex g_RestMutex;
 static std::recursive_mutex g_ClientMutex;
-static CURLM* m_Multi;
 static std::queue<InternalRequest*> m_Completed;
 class RestUtils
 {
@@ -69,16 +68,13 @@ public:
     static void RestFrame(void);
     RestClient()
     {
-        BaseUrl = *CreateString("");
+        BaseUrl.assign("", 0);
         static bool initialized = false;
         if (!initialized)
         {
             CurlFn._curl_global_init(CURL_GLOBAL_DEFAULT);
             initialized = true;
         }
-        //Singleton
-		if (!m_Multi)
-            m_Multi = CurlFn._curl_multi_init();
     }
     ~RestClient()
     {
@@ -86,49 +82,48 @@ public:
     }
     RestResponse* Execute(RestRequest* request);
     bool ExecuteAsync(RestRequest* request, asIScriptFunction* callback);
-    static void ProcessAsync();
-    static void Dispatch();
-    static void ProcessAll();
     static void DispatchAll();
     static RestClient* Factory();
     size_t ConnectionTimeoutMs = 2000;
     size_t TimeoutMs = 5000;
 private:
     CURL* CurlPrepare(RestRequest* request, bool isAsync);
-    CString BaseUrl;
+    CString BaseUrl{}; // sıfırlanmazsa assign() rastgele bir adresi serbest bırakır
 };
 struct InternalRequest
 {
     CURL* Curl = nullptr;
-    RestRequest* Request;
-    RestResponse* Response;
+    RestRequest* Request = nullptr;
+    RestResponse* Response = nullptr;
     curl_slist* HeaderList = nullptr;
     SEFunction* Callback = nullptr;
     std::string ResponseBuffer;
     StringCollection Headers;
     void* UserData = nullptr;
+    long Status = 0;
+    ~InternalRequest(); // releases whatever was not handed on
 };
 
 class RestResponse : public CASBaseGCObject
 {
 public:
-    CString Body;
+    CString Body{};
 	int StatusCode = 0;
 	StringCollection Headers;
     CString* GetHeader(CString& key) const {
         std::string _k(key.c_str());
 		auto _v = Headers.Get(_k);
-        return CreateString(_v.c_str());
+        return TempString(_v.c_str());
     };
     size_t HeaderCount() const {
         return Headers.Size();
 	}
     CString* GetHeaderKey(size_t index) const {
         auto& data = Headers.GetAllData();
-        if (index >= data.size()) return CreateString("");
+        if (index >= data.size()) return TempString("");
         auto it = data.begin();
         std::advance(it, index);
-        return CreateString(it->first.c_str());
+        return TempString(it->first.c_str());
 	}
     CString* GetHeaderValue(size_t index) const {
 		auto v = GetHeaderKey(index);
@@ -145,8 +140,8 @@ class RestRequest : public CASBaseGCObject {
 public:
     RestRequest();
     ~RestRequest();
-	CString Method;
-    CString Url;
+	CString Method{};
+    CString Url{};
 	std::string Body;
 	StringCollection Headers;
     void* data = nullptr; // for user data
@@ -171,7 +166,7 @@ public:
     }
     void AddJsonBody(void* obj, int typeId);
     CString* GetBody() const {
-        return CreateString(Body.c_str());
+        return TempString(Body.c_str());
     };
 	RestRequest* AddHeader(CString& key, CString& value) {
         this->AddRef();
@@ -197,11 +192,16 @@ public:
     RestResponse* Response = nullptr;
     void* UserData = nullptr; // for user data
     void* GetUserData() const {
+        // the script releases the returned handle
+        if (UserData)
+            GetASEngine()->AddRefScriptObject(UserData, GetASEngine()->GetTypeInfoByDecl("any"));
         return UserData;
 	}
     RestContext();
     ~RestContext() {
-
+        if (Request) Request->Release();
+        if (Response) Response->Release();
+        ReleaseASObject(UserData, "any");
     }
     
 };

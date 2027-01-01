@@ -2,6 +2,10 @@
 #include <angelscript_expansion.h>
 #include <mysql_sven.h>
 #include <sqlite3_sven.h>
+#include <ghooks.h>
+#include <websocketclient.h>
+#include <netthread.h>
+
 #ifdef _WIN32
 #define EXPORT __declspec(dllexport)
 #else
@@ -43,6 +47,26 @@ static void SE_COMMAND()
 	}
 }
 
+// Script types, asext callbacks and the patched engine table keep pointing into this library
+// after metamod detaches it, and those registrations cannot be undone. So it has to stay in
+// memory: unloading then only disables the plugin, and a new build needs a server restart.
+static bool PinLibrary()
+{
+#ifdef _WIN32
+	HMODULE self = nullptr;
+	return GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+		reinterpret_cast<LPCSTR>(&SE_COMMAND), &self) != 0;
+#else
+	Dl_info info{};
+	return dladdr(reinterpret_cast<void*>(&SE_COMMAND), &info)
+		&& dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE);
+#endif
+}
+
+// En düşük desteklenen Metamod interface sürümü (5:18 ve üstü kabul edilir)
+#define SE_META_MIN_IFVERS_MAJOR 5
+#define SE_META_MIN_IFVERS_MINOR 18
+
 // Plugin info
 plugin_info_t Plugin_info = {
 	META_INTERFACE_VERSION,	// ifvers
@@ -73,9 +97,11 @@ extern "C" {
 
 	C_DLLEXPORT int Meta_Query(const char* interfaceVersion, plugin_info_t** pPlugInfo, mutil_funcs_t* pMetaUtilFuncs)
 	{
-		if (0 != strcmp(interfaceVersion, META_INTERFACE_VERSION))
+		int ifMajor = 0, ifMinor = 0;
+		if (!interfaceVersion || sscanf(interfaceVersion, "%d:%d", &ifMajor, &ifMinor) != 2
+			|| ifMajor != SE_META_MIN_IFVERS_MAJOR || ifMinor < SE_META_MIN_IFVERS_MINOR)
 		{
-			pMetaUtilFuncs->pfnLogError(PLID, "Meta_Query version mismatch! expect %s but got %s", META_INTERFACE_VERSION, interfaceVersion);
+			pMetaUtilFuncs->pfnLogError(PLID, "Meta_Query version mismatch! expect %d:%d or newer but got %s", SE_META_MIN_IFVERS_MAJOR, SE_META_MIN_IFVERS_MINOR, interfaceVersion ? interfaceVersion : "(null)");
 			return FALSE;
 		}
 
@@ -126,24 +152,40 @@ extern "C" {
 		}
 
 		void* asextHandle = nullptr;
+		// yeni metamod-svencoop yerleşimi, olmazsa eski düz dlls/ klasörü
+		LOAD_PLUGIN(PLID, ASEXT_PLUGIN_PATH, PLUG_LOADTIME::PT_ANYTIME, &asextHandle);
+		if (!asextHandle)
+		{
 #ifdef _WIN32
-		LOAD_PLUGIN(PLID, "addons/metamod/dlls/asext.dll", PLUG_LOADTIME::PT_ANYTIME, &asextHandle);
+			LOAD_PLUGIN(PLID, "addons/metamod/dlls/asext.dll", PLUG_LOADTIME::PT_ANYTIME, &asextHandle);
 #else
-		LOAD_PLUGIN(PLID, "addons/metamod/dlls/asext.so", PLUG_LOADTIME::PT_ANYTIME, &asextHandle);
+			LOAD_PLUGIN(PLID, "addons/metamod/dlls/asext.so", PLUG_LOADTIME::PT_ANYTIME, &asextHandle);
 #endif
+		}
 		if (!asextHandle)
 		{
 			LOG_ERROR(PLID, "asext dll handle not found!");
 			return FALSE;
 		}
 		IMPORT_ASEXT_API(asext);
-		InstallEngineHook();
-		RegisterAngelScriptMethods();
-		AngelScript_Expand();
-		RegisterAngelScriptHooks();
-		RegisterMysql();
-		InitCurl();
-		RegisterSqlite();
+		if (!PinLibrary())
+			LOG_ERROR(PLID, "could not keep the library in memory, do not unload this plugin");
+
+		// the library stays loaded, so a second attach must not register everything again
+		static bool registered = false;
+		if (!registered)
+		{
+			registered = true;
+			InstallEngineHook();
+			RegisterAngelScriptMethods();
+			AngelScript_Expand();
+			RegisterAngelScriptHooks();
+			RegisterMysql();
+			InitCurl();
+			RegisterSqlite();
+		}
+		StartSqliteWorker();
+		StartGHooks();
 
 		char msg[100];
 		sprintf(msg, "\nSven Enhancer: v%.2f\n", SE_VERSION_FLOAT);
@@ -162,6 +204,12 @@ extern "C" {
 		UninstallEngineHook();
 		//VtableUnhook();
 		CloseAngelScriptsItem();
+		// stop the worker threads and take the patches out of the game library
+		StopSqliteWorker();
+		StopMySqlWorker();
+		StopGHooks();
+		WebSocketClient::Shutdown();
+		NetThread::Shutdown();
 		return TRUE;
 	}
 

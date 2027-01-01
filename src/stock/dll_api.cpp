@@ -29,22 +29,34 @@
  *
  */
 #include <extdll.h>
+#include <mysql_sven.h>
 #include <meta_api.h>
 
 #include "asext_api.h"
 #include "angelscript_addon.h"
 #include <angelscript_expansion.h>
 #include <rest.h>
+#include <websocketclient.h>
 #include <sqlite3_sven.h>
 #include <gameevents.h>
+#include <semiclip.h>
 
 #define CALL_ANGELSCRIPT(pfn, ...) if (ASEXT_CallHook){(*ASEXT_CallHook)(g_AngelHook.pfn, 0, __VA_ARGS__);}
 
 #pragma region PreHooks
 static bool s_HookedFlag = false;
+static float last = 0.0f;
+
 void SV_StartFrame(void) {
-	RestClient::RestFrame();
-	SqliteConnection::CallbackFrame();
+	float now = gpGlobals->time;
+	if (now - last >= 0.1f) {
+		RestClient::RestFrame();
+		SqliteConnection::CallbackFrame();
+		MySqlAsync_Frame();
+		last = now;
+	}
+	// every frame, so messages are not delayed
+	WebSocketClient::Frame();
 	SET_META_RESULT(MRES_IGNORED);
 }
 
@@ -56,6 +68,7 @@ void ServerDeactivate(void)
 	SET_META_RESULT(MRES_IGNORED);
 }
 void ServerActivate(edict_t* pEdictList, int edictCount, int clientMax) {
+	last = 0;
 	LoadAdmins();
 	ServerActivateAS();
 	Angelscript_ServerActivate(pEdictList, edictCount, clientMax);
@@ -132,7 +145,7 @@ static DLL_FUNCTIONS gFunctionTable = {
 
 	NULL,					// pfnSys_Error
 
-	NULL,					// pfnPM_Move
+	NULL, //SC_PM_Move,					// pfnPM_Move
 	NULL,					// pfnPM_Init
 	NULL,					// pfnPM_FindTextureType
 
@@ -173,6 +186,7 @@ C_DLLEXPORT int GetEntityAPI2(DLL_FUNCTIONS* pFunctionTable,
 
 #pragma region PostHook
 static void GameInitPost() {
+	g_SE->gameThreadId = std::this_thread::get_id();
 	SET_META_RESULT(MRES_IGNORED);
 }
 static int Spawn_Post(edict_t* pent) {
@@ -201,10 +215,10 @@ static DLL_FUNCTIONS gFunctionTable_Post = {
 	NULL,					// pfnClientConnect
 	NULL,					// pfnClientDisconnect
 	NULL,					// pfnClientKill
-	NULL,					// pfnClientPutInServer
+	SC_ClientPutinServer_Post,					// pfnClientPutInServer
 	NULL,					// pfnClientCommand
 	NULL,					// pfnClientUserInfoChanged
-	NULL,					// pfnServerActivate
+	SC_ServerActivate_Post,					// pfnServerActivate
 	NULL,					// pfnServerDeactivate
 
 	NULL,					// pfnPlayerPreThink
@@ -229,7 +243,7 @@ static DLL_FUNCTIONS gFunctionTable_Post = {
 
 	NULL,					// pfnSetupVisibility
 	NULL,					// pfnUpdateClientData
-	NULL,					// pfnAddToFullPack
+	NULL, //SC_AddToFullPack,		// pfnAddToFullPack
 	NULL,					// pfnCreateBaseline
 	NULL,					// pfnRegisterEncoders
 	NULL,					// pfnGetWeaponData

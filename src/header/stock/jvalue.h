@@ -154,6 +154,7 @@ class JSerializeConfig : public CASBaseGCObject
 {
 public:
 	JSerializeConfig();
+	~JSerializeConfig();
 	JSerializeConfig* Ignore(CString& name);
 	JSerializeConfig* IgnoreFlag(CString& name, int flags);
 	JSerializeConfig* PropName(CString& name, CString& alias);
@@ -172,6 +173,7 @@ public:
 	std::unordered_map<std::string, JPropDef*> propInfo;
 private:
 	JPropDef* getOrCreateDef(std::string name);
+	void FreeDefs();
 };
 
 

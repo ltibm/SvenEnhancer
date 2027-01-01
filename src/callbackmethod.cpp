@@ -11,6 +11,7 @@ void ClearModuleCallbacks(ModuleData* module)
 			callback->Release();
 			itor = callbacks->erase(itor);
 		}
+		delete callbacks;
 		itorB = module->scriptCallbacks.erase(itorB);
 	}
 	for (auto itor = module->methodCallbacks.begin(); itor != module->methodCallbacks.end();)
@@ -200,9 +201,8 @@ void* SC_SERVER_DECL CallMethod(void* pthis, SC_SERVER_DUMMYARG CString* name, v
 	if (!callback)
 		return nullptr;
 	ctx->Prepare(callback);
-	CString* string = new CString();
-	string->assign(cstr, strlen(cstr));
-	ctx->SetArgObject(0, string);
+	ScopedString string(cstr, strlen(cstr));
+	ctx->SetArgObject(0, string.get());
 	ctx->SetArgObject(1, any);
 	ctx->SetArgObject(2, dict);
 
@@ -221,7 +221,7 @@ void* SC_SERVER_DECL CallMethod(void* pthis, SC_SERVER_DUMMYARG CString* name, v
 	}
 	engine->ReturnContext(ctx);
 
-	string->dtor();
+
 	return lastObj;
 }
 

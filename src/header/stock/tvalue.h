@@ -152,6 +152,11 @@ public:
     {
         node = _node;
     }
+    // every TValue owns its node (parsed or cloned)
+    ~TValue()
+    {
+        delete node;
+    }
     template<typename T>
     T GetValue(const char* key, bool isPath, T defaultValue)
     {
@@ -335,9 +340,7 @@ public:
     CString* GetString(CString& key, bool isPath)
     {
         std::string out = GetValue<std::string>(key.c_str(), isPath, "");
-		CString* result = new CString();
-		result->assign(out.c_str(), out.size());
-        return result;
+        return TempString(out);
     }
     bool GetBool(CString& key, bool isPath)
     {

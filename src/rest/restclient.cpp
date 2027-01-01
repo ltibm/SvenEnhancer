@@ -1,4 +1,6 @@
 #include "rest.h"
+#include "netthread.h"
+#include <future>
 std::vector<RestClient*> g_RestClients;
 std::mutex g_RestMutex;
 //Register angelscript bindings for RestClient
@@ -81,52 +83,115 @@ size_t RestClient::HeaderCallback(char* buffer, size_t size, size_t nitems, void
 }
 void RestClient::RestFrame(void)
 {
-	RestClient::ProcessAll();
+	// transfers run on the network thread, only the results are handled here
 	RestClient::DispatchAll();
 }
+namespace
+{
+    // One REST transfer on the network thread. It touches nothing that belongs
+    // to the engine; the script objects are built later on the game thread.
+    class RestTask : public NetTask
+    {
+    public:
+        RestTask(InternalRequest* job, std::promise<void>* waiter) : m_Job(job), m_Waiter(waiter) {}
+
+        bool Start(CURLM* multi) override
+        {
+            CurlFn._curl_easy_setopt(m_Job->Curl, CURLOPT_PRIVATE, static_cast<NetTask*>(this));
+            if (CurlFn._curl_multi_add_handle(multi, m_Job->Curl) == CURLM_OK)
+                return true;
+            Finish(multi);
+            return false;
+        }
+        void Done(CURLM* multi, CURLcode) override
+        {
+            CurlFn._curl_easy_getinfo(m_Job->Curl, CURLINFO_RESPONSE_CODE, &m_Job->Status);
+            Finish(multi);
+        }
+        bool Tick(CURLM*) override { return m_Job != nullptr; }
+        void Cancel(CURLM* multi) override
+        {
+            if (m_Job)
+                Finish(multi);
+        }
+
+    private:
+        // hands the job back to the game thread, it must not be touched afterwards
+        void Finish(CURLM* multi)
+        {
+            CurlFn._curl_multi_remove_handle(multi, m_Job->Curl);
+            CurlFn._curl_easy_cleanup(m_Job->Curl);
+            m_Job->Curl = nullptr;
+            if (m_Job->HeaderList)
+                CurlFn._curl_slist_free_all(m_Job->HeaderList);
+            m_Job->HeaderList = nullptr;
+
+            InternalRequest* job = m_Job;
+            m_Job = nullptr;
+            if (m_Waiter)
+            {
+                m_Waiter->set_value();
+                return;
+            }
+            std::lock_guard<std::recursive_mutex> lock(g_ClientMutex);
+            m_Completed.push(job);
+        }
+
+        InternalRequest* m_Job;
+        std::promise<void>* m_Waiter; // set for Execute(), which blocks on it
+    };
+
+    RestResponse* CreateResponse(InternalRequest& job)
+    {
+        RestResponse* response = new RestResponse();
+        response->StatusCode = static_cast<int>(job.Status);
+        response->Body.assign(job.ResponseBuffer.c_str(), job.ResponseBuffer.size());
+        response->Headers = job.Headers;
+        return response;
+    }
+}
+
 RestResponse* RestClient::Execute(RestRequest* request)
 {
-    CURL* curl = CurlPrepare(request, true);
+    if (!request)
+        return nullptr;
+    InternalRequest job; // releases the request on every way out
+    job.Request = request;
+    CURL* curl = CurlPrepare(request, false);
     if (!curl)
         return nullptr;
-    //this->AddRef();
-    RestResponse* response = new RestResponse();
-    std::string buffer;
-    InternalRequest* req = new InternalRequest();
-    req->Request = request;
-    curl_slist* headerList = RestUtils::BuildHeaders(request->Headers);
-    CurlFn._curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerList);
-    CurlFn._curl_easy_setopt(curl, CURLOPT_WRITEDATA, req);
-    CurlFn._curl_easy_setopt(curl, CURLOPT_HEADERDATA, req);
+    job.Curl = curl;
+    job.HeaderList = RestUtils::BuildHeaders(request->Headers);
+    CurlFn._curl_easy_setopt(curl, CURLOPT_HTTPHEADER, job.HeaderList);
+    CurlFn._curl_easy_setopt(curl, CURLOPT_WRITEDATA, &job);
+    CurlFn._curl_easy_setopt(curl, CURLOPT_HEADERDATA, &job);
 
-    CURLcode res = CurlFn._curl_easy_perform(curl);
-
-    long response_code;
-    CurlFn._curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
-	response->StatusCode = (int)response_code;
-    response->Body = *CreateString(req->ResponseBuffer.c_str());
-	response->Headers = req->Headers;
-    CurlFn._curl_easy_cleanup(curl);
-    if(headerList)
-        CurlFn._curl_slist_free_all(headerList);
-    return response;
+    // the game waits here, the other transfers keep running
+    std::promise<void> done;
+    std::future<void> finished = done.get_future();
+    NetThread::Submit(std::make_shared<RestTask>(&job, &done));
+    finished.wait();
+    return CreateResponse(job);
 }
 
 bool RestClient::ExecuteAsync(RestRequest* request, asIScriptFunction* callback) {
-    if (!m_Multi) return false;
-
+    // the engine hands over a reference to both handles, the job owns them now
     InternalRequest* job = new InternalRequest();
     job->Request = request;
     job->Callback = SEFunction::CreateFromFn(callback);
-    if (request->data)
+    if (request && request->data)
     {
 		job->UserData = request->data;
+        auto engine = GetASEngine();
+        engine->AddRefScriptObject(job->UserData, engine->GetTypeInfoByDecl("any"));
     }
-    if (job->Callback) job->Callback->AddRef();
 
-	CURL* curl = CurlPrepare(request, true);
+	CURL* curl = request ? CurlPrepare(request, true) : nullptr;
     if (!curl)
+    {
+        delete job;
         return false;
+    }
 
     //this->AddRef();
     job->Curl = curl;
@@ -135,11 +200,7 @@ bool RestClient::ExecuteAsync(RestRequest* request, asIScriptFunction* callback)
     CurlFn._curl_easy_setopt(curl, CURLOPT_HEADERDATA, job);
     CurlFn._curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerList);
     CurlFn._curl_easy_setopt(curl, CURLOPT_WRITEDATA, job);
-    CurlFn._curl_easy_setopt(curl, CURLOPT_PRIVATE, job);
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_ClientMutex);
-        CurlFn._curl_multi_add_handle(m_Multi, curl);
-    }
+    NetThread::Submit(std::make_shared<RestTask>(job, nullptr));
  
     return true;
 }
@@ -155,6 +216,7 @@ CURL* RestClient::CurlPrepare(RestRequest* request, bool isAsync)
 	std::string _bUrl(BaseUrl.c_str());
 	std::string furl = request->BuildUrl(_bUrl, curl);
     CurlFn._curl_easy_setopt(curl, CURLOPT_URL, furl.c_str());
+    CurlFn._curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     CurlFn._curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, HeaderCallback);
     CurlFn._curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
     CurlFn._curl_easy_setopt(curl, CURLOPT_WRITEDATA, request);
@@ -190,7 +252,7 @@ CURL* RestClient::CurlPrepare(RestRequest* request, bool isAsync)
     {
         if (request->Body.length() > 0)
         {
-			CurlFn._curl_easy_setopt(curl, CURLOPT_POSTFIELDS, request->Body.c_str());
+			CurlFn._curl_easy_setopt(curl, CURLOPT_COPYPOSTFIELDS, request->Body.c_str()); // the script may change Body meanwhile
         }
         else {
 
@@ -201,45 +263,11 @@ CURL* RestClient::CurlPrepare(RestRequest* request, bool isAsync)
     }
     return curl;
 }
-void RestClient::ProcessAsync() {
-	if (!m_Multi) 
-        return;
-    int running = 0;
-    CurlFn._curl_multi_perform(m_Multi, &running);
+void RestClient::DispatchAll()
+{
+    std::lock_guard<std::mutex> guard(g_RestMutex);
 
-    if (running > 0)
-    {
-        int numfds = 0;
-        CurlFn._curl_multi_wait(m_Multi, NULL, 0, 1, &numfds);
-    }
-    CURLMsg* msg;
-    int msgs_left;
-    while ((msg = CurlFn._curl_multi_info_read(m_Multi, &msgs_left))) {
-        if (msg->msg == CURLMSG_DONE) {
-            CURL* curl = msg->easy_handle;
-            InternalRequest* job = nullptr;
-            CurlFn._curl_easy_getinfo(curl, CURLINFO_PRIVATE, &job);
-            if (job) {
-                long response_code;
-                CurlFn._curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
-                job->Response = new RestResponse();
-                job->Response->StatusCode = (int)response_code;
-                job->Response->Body = *CreateString(job->ResponseBuffer.c_str());
-				job->Response->Headers = job->Headers;
-                std::lock_guard<std::recursive_mutex> lock(g_ClientMutex);
-                m_Completed.push(job);
-                if (job->HeaderList)
-                    CurlFn._curl_slist_free_all(job->HeaderList);
-            }
-            CurlFn._curl_multi_remove_handle(m_Multi, curl);
-            CurlFn._curl_easy_cleanup(curl);
-        }
-    }
-}
-
-void RestClient::Dispatch() {
-
-    if(m_Completed.empty())
+    if (std::lock_guard<std::recursive_mutex> lock(g_ClientMutex); m_Completed.empty())
         return;
     auto engine = GetASEngine();
     asIScriptContext* ctx = engine->RequestContext();
@@ -251,21 +279,23 @@ void RestClient::Dispatch() {
             job = m_Completed.front();
             m_Completed.pop();
         }
-        if (job && job->Callback) {
+        if (job && job->Callback && job->Callback->GetFunction()) {
 
             if (engine) {
                 job->Callback->BeginCall();
                 ctx->Prepare(job->Callback->GetFunction());
                 auto context = RestContext::Factory();
                 context->Request = job->Request;
-                context->Response = job->Response;
+                context->Response = CreateResponse(*job);
 				context->UserData = job->UserData;
+                // the context owns these now
+                job->Request = nullptr;
+                job->UserData = nullptr;
                 ctx->SetArgObject(0, context);
                 ctx->Execute();
-                //ctx->Release();
                 ctx->Unprepare();
                 job->Callback->EndCall();
-                job->Callback->Release();
+                context->Release();
 
             }
         }
@@ -275,15 +305,16 @@ void RestClient::Dispatch() {
     }
     engine->ReturnContext(ctx);
 }
-void RestClient::ProcessAll()
+InternalRequest::~InternalRequest()
 {
-    std::lock_guard<std::mutex> lock(g_RestMutex);
-    RestClient::ProcessAsync();
-}
-void RestClient::DispatchAll()
-{
-    std::lock_guard<std::mutex> lock(g_RestMutex);
-    RestClient::Dispatch();
+    if (Callback)
+    {
+        Callback->Release();
+        delete Callback;
+    }
+    if (Request) Request->Release();
+    if (Response) Response->Release();
+    ReleaseASObject(UserData, "any");
 }
 RestClient* RestClient::Factory()
 {

@@ -5,6 +5,7 @@ HMODULE  curlHandle;
 #else
 void* curlHandle;
 #endif
+
 void InitCurl()
 {
 	#ifdef WIN32
@@ -26,7 +27,10 @@ void InitCurl()
 	CurlFn._curl_global_init = curl_global_init;
 	CurlFn._curl_multi_init = curl_multi_init;
 	CurlFn._curl_multi_cleanup = curl_multi_cleanup;
-	CurlFn._curl_easy_getinfo = curl_easy_getinfo;*/
+	CurlFn._curl_easy_getinfo = curl_easy_getinfo;
+	CurlFn._curl_easy_send = curl_easy_send;
+	CurlFn._curl_easy_recv = curl_easy_recv;
+	CurlFn._curl_easy_strerror = curl_easy_strerror;*/
 	
 	#endif 
 	if (curlHandle)
@@ -48,6 +52,9 @@ void InitCurl()
 		CurlFn._curl_free = GetSymbol<decltype(&curl_free)>(curlHandle, "curl_free");
 		CurlFn._curl_slist_append = GetSymbol<decltype(&curl_slist_append)>(curlHandle, "curl_slist_append");
 		CurlFn._curl_multi_wait = GetSymbol<decltype(&curl_multi_wait)>(curlHandle, "curl_multi_wait");
+		CurlFn._curl_easy_send = GetSymbol<decltype(&curl_easy_send)>(curlHandle, "curl_easy_send");
+		CurlFn._curl_easy_recv = GetSymbol<decltype(&curl_easy_recv)>(curlHandle, "curl_easy_recv");
+		CurlFn._curl_easy_strerror = GetSymbol<decltype(&curl_easy_strerror)>(curlHandle, "curl_easy_strerror");
 	}
 	else {
 

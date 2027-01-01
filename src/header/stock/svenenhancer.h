@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <bitset>
 #include <algorithm>
+#include <thread>
 #ifdef _MSC_VER
 #include <cstdio>
 namespace std {
@@ -27,6 +28,7 @@ namespace std {
 #include "signatures.h"
 #include "angelscript_addon.h"
 #include "asext_api.h"
+#include "tempstring.h"
 #include "constants.h"
 #include "casbasegcobject.h"
 #include "sefunction.h"
@@ -36,6 +38,7 @@ namespace std {
 
 #include "extern_hook.h"
 #include "angelscript_helper.h"
+#include <ghooks.h>
 #include <jvalue.h>
 #include <tvalue.h>
 #include <moduledata.h>

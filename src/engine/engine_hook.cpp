@@ -22,8 +22,6 @@ bool InstallEngineHook() {
 
 	auto ServerBase = gpMetaUtilFuncs->pfnGetGameDllBase();
 	auto EngineBase = gpMetaUtilFuncs->pfnGetEngineBase();
-
-	auto ServerSize = gpMetaUtilFuncs->pfnGetImageSize(ServerBase);
 	return true;
 }
 void UninstallEngineHook() {

@@ -14,7 +14,6 @@ void ShutDown()
 }
 void CloseAngelScriptsItem()
 {
-	sqliteKeepRun = false;
 }
 void ServerActivateAS()
 {

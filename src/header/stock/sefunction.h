@@ -45,7 +45,10 @@ public:
 	{
 		SEFunction* fn = new SEFunction();
 		fn->function = function;
-		fn->module = function->GetModule();
+		if (fn->function)
+		{
+			fn->module = function->GetModule();
+		}
 		fn->context = (asIScriptContext*) ASEXT_GetCurrentContext();
 		fn->casmodule = ASEXT_GetServerManager()->curModule;
 		return fn;

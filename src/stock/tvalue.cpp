@@ -39,19 +39,19 @@ void RegisterTValue(asIScriptEngine* engine)
 CString* TValue::ToString()
 {
 	if (!node)
-		return CreateString("");
+		return TempString("");
 	try
 	{
 		std::stringstream ss;
 		ss << toml::default_formatter{ *node };
 		std::string str = ss.str();
-		return CreateString(str.c_str());
+		return TempString(str.c_str());
 	}
 	catch (...)
 	{
 	}
 
-	return CreateString("");
+	return TempString("");
 }
 
 void TValue::SaveToFile(CString& path, int indent)

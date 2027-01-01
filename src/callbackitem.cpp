@@ -3,19 +3,20 @@
 CallbackItem::CallbackItem()
 {
 	Name = CreateString("");
-	ReturnString = *CreateString("");
+	ReturnString.assign("", 0);
 
 }
 CallbackItem::~CallbackItem()
 {
-	if (Data)
-	{
-		Data->Release();
-		Data = nullptr;
-	}
+	// any@ and dictionary@ must be released through the engine
+	ReleaseASObject(Data, "any");
+	Data = nullptr;
+	ReleaseASObject(Dict, "dictionary");
+	Dict = nullptr;
 	if (Name)
 	{
 		Name->dtor();
+		delete Name;
 		Name = nullptr;
 	}
 	ReturnString.dtor();
@@ -53,6 +54,8 @@ void RegisterCallBackItem(CASDocumentation* pASDoc, asIScriptEngine* engine)
 	ASEXT_RegisterObjectProperty(pASDoc, "", "CallbackItem", "dictionary@ Dict", offsetof(CallbackItem, Dict));
 	ASEXT_RegisterObjectProperty(pASDoc, "", "CallbackItem", "bool StopCall", offsetof(CallbackItem, StopCall));
 	ASEXT_RegisterObjectProperty(pASDoc, "", "CallbackItem", "string ReturnString", offsetof(CallbackItem, ReturnString));
+	ASEXT_RegisterObjectProperty(pASDoc, "", "CallbackItem", "bool Handled", offsetof(CallbackItem, Handled));
+
 	engine->RegisterObjectMethod(
 		"CallbackItem",
 		"string& get_ModuleName()",

@@ -80,7 +80,6 @@ void PluginInit()
 ## v1.26
 - MySQL now uses the MariaDB client library that ships with the game, no extra library is needed in `se_libs`.
 - Added query parameters (`@name`, `?`) and background queries (`ExecuteAsync`) to MySQL.
-- REST and WebSocket transfers now run on a shared network thread.
 - Added the DiscordBridge plugin.
 - Fixed `SE.Voice_AdminOnly` muting admins instead of the other players.
 - Fixed memory leaks and crash risks in callbacks, message hooks, module unloading, JSON and SQLite.

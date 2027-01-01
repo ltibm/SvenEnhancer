@@ -8,16 +8,16 @@ public:
 	CString* Name;
 	asIScriptObject* Data = nullptr;
 	asIScriptObject* Dict = nullptr;
-	CString ReturnString;
+	CString ReturnString{};
 	inline CString* GetModuleName() {
-		CString* str = new CString();
-		str->assign(moduleName.c_str(), moduleName.size());
-		return str;
+		return TempString(moduleName);
 	}
 	CallbackItem();
 	~CallbackItem();
 	static CallbackItem* Factory();
 	std::string moduleName{};
+	bool Handled = false;
+
 private:
 	int m_iMode = 0;
 };

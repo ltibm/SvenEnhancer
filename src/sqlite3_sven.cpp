@@ -81,14 +81,30 @@ void RegisterSqlite()
 		Sqlite3Fn._sqlite3_result_zeroblob = GetSymbol<decltype(&sqlite3_result_zeroblob)>(sqliteHandle, "sqlite3_result_zeroblob", 0x0002fcca);
 
 		Sqlite3Fn.loaded = Sqlite3Fn._sqlite3_open && Sqlite3Fn._sqlite3_close && Sqlite3Fn._sqlite3_exec && Sqlite3Fn._sqlite3_mprintf;
-		if (Sqlite3Fn.loaded)
-		{
-			//StartSqlite Worker
-			static std::thread worker(SqliteWorker);
-			worker.detach();
-		}
 	}
 
+}
+
+// a pointer, so that exiting without Meta_Detach does not call std::terminate
+static std::thread* sqliteThread = nullptr;
+
+void StartSqliteWorker()
+{
+	if (!Sqlite3Fn.loaded || sqliteThread)
+		return;
+	sqliteKeepRun = true;
+	sqliteThread = new std::thread(SqliteWorker);
+}
+
+// finishes the queued queries first
+void StopSqliteWorker()
+{
+	if (!sqliteThread)
+		return;
+	sqliteKeepRun = false;
+	sqliteThread->join();
+	delete sqliteThread;
+	sqliteThread = nullptr;
 }
 
 void RegisterSqliteAngelScript(asIScriptEngine* engine)

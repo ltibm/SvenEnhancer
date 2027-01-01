@@ -7,6 +7,7 @@
 std::unordered_map<std::string, std::vector<ClientCmdEntry>> m_ClientCmds;
 std::unordered_map<std::string, std::vector<ServerCmdEntry>> m_ServerCmds;
 std::unordered_map<std::string, AdminState> g_AdminMap;
+std::unordered_map<std::string, struct CustomEvent> m_CustomEventKeys;
 SvenEnhancerAs::SvenEnhancerAs() {
 	init();
 }
@@ -113,47 +114,45 @@ bool SvenEnhancerAs::MySql_Loaded()
 	return MysqlFn.loaded;
 }
 CString* SvenEnhancerAs::Version() {
-	CString* res = new CString();;
-	res->assign(SE_VERSION, strlen(SE_VERSION));
-	return res;
+	return TempString(SE_VERSION);
 }
 CString* SvenEnhancerAs::HMAC_SHA1AS(CString& key, CString& data)
 {
 	auto res = RestUtils::HMAC_SHA1(key.c_str(), data.c_str());
-	return CreateString(res.c_str());
+	return TempString(res.c_str());
 }
 CString* SvenEnhancerAs::BASE64Encode(CString& data)
 {
 	auto res = RestUtils::Base64Encode(data.c_str());
-	return CreateString(res.c_str());
+	return TempString(res.c_str());
 }
 CString* SvenEnhancerAs::BASE64Decode(CString& data)
 {
 	auto res = RestUtils::Base64Decode(data.c_str());
-	return CreateString(res.c_str());
+	return TempString(res.c_str());
 }
 CString* SvenEnhancerAs::InfoKeyValue(CString& info, CString& key)
 {
 	std::string infoStr(info.c_str());
 	std::string keyStr(key.c_str());
 	if (info.empty() || keyStr.empty())
-		return CreateString("");
+		return TempString("");
 
 	auto res = INFOKEY_VALUE((char*)infoStr.c_str(), (char*)keyStr.c_str());
 	if(!res)
-		return CreateString("");
-	CString * ret = CreateString(res);
+		return TempString("");
+	CString * ret = TempString(res);
 	return ret;
 }
 CString* SvenEnhancerAs::HMAC_SHA256AS(CString& key, CString& data)
 {
 	auto res = RestUtils::HMAC_SHA256(key.c_str(), data.c_str());
-	return CreateString(res.c_str());
+	return TempString(res.c_str());
 }
 CString* SvenEnhancerAs::MD5AS(CString& data)
 {
 	auto res = RestUtils::ToMD5(data.c_str());
-	return CreateString(res.c_str());
+	return TempString(res.c_str());
 }
 CString* SvenEnhancerAs::Interpolate(CString& input, void* dict)
 {
@@ -176,16 +175,12 @@ CString* SvenEnhancerAs::Interpolate(CString& input, void* dict)
 		std::string fmt;
 		if (splitted.size() > 1)
 			fmt = splitted[1];
-		CString* k = new CString();;
-		k->assign(splitted[0].c_str(), splitted[0].length());
-		std::string replacement = helper->getStdString(*k, fmt);
+		ScopedString k(splitted[0]);
+		std::string replacement = helper->getStdString(*k.get(), fmt);
 		text = match.prefix().str() + replacement + match.suffix().str();
-		k->dtor();
 	}
-	CString* res = new CString();;
-	res->assign(text.c_str(), text.length());
 	//std::locale::global(old);
-	return  res;
+	return TempString(text);
 }
 void SvenEnhancerAs::PluginExit()
 {
@@ -299,7 +294,10 @@ int SvenEnhancerAs::TriggerClientCmd(edict_t* edict, const std::string& cmd)
 		//item.StopCall = false;
 		//item.ReturnCode = 0;
 		if (!ctx)
+		{
+			entry.callback->EndCall();
 			continue;
+		}
 		ctx->Prepare(entry.callback->function);
 		ctx->SetArgAddress(0, edict);
 		ctx->SetArgAddress(1, &item);
@@ -414,7 +412,10 @@ int SvenEnhancerAs::TriggerServerCmd(std::string& name)
 		//item.StopCall = false;
 		//item.ReturnCode = 0;
 		if (!ctx)
+		{
+			entry.callback->EndCall();
 			continue;
+		}
 
 		ctx->Prepare(entry.callback->GetFunction());
 		ctx->SetArgAddress(0, &item);
@@ -444,7 +445,7 @@ void SvenEnhancerAs::ServerCommandHandler()
 
 CString* SvenEnhancerAs::SqliteEscape(CString& input)
 {
-	CString* txt = new CString();
+	CString* txt = TempString("");
 	if (!Sqlite3Fn.loaded)
 	{
 		txt->assign(input.c_str(), input.size());
@@ -457,7 +458,7 @@ CString* SvenEnhancerAs::SqliteEscape(CString& input)
 
 VoiceState* SvenEnhancerAs::GetVoiceState(int index)
 {
-	if (index < 0 || index > 32)
+	if (index < 0 || index > gpGlobals->maxClients)
 	{
 		return nullptr;
 	}
@@ -469,6 +470,32 @@ VoiceState* SvenEnhancerAs::GetVoiceStateE(edict_t* edict)
 	if (!edict)
 		return nullptr;
 	return GetVoiceState(ENTINDEX(edict));
+}
+
+PlayerState* SvenEnhancerAs::GetPlayerStateE(edict_t* edict)
+{
+	if (!edict)
+		return nullptr;
+	return GetPlayerState(ENTINDEX(edict));
+}
+
+PlayerState* SvenEnhancerAs::GetPlayerState(int index)
+{
+	if (index < 0 || index > gpGlobals->maxClients)
+	{
+		return nullptr;
+	}
+	return &g_PlayerState[index];
+}
+PlayerState* SvenEnhancerAs::GetPlayerStateP(void* entity)
+{
+	if (!entity)
+		return nullptr;
+	entvars_t* pev = *((entvars_t**)((char*)entity + 4));
+	if (!pev || !pev->pContainingEntity)
+		return nullptr;
+	auto key = ENTINDEX(ENT(pev));
+	return GetPlayerState(key);
 }
 
 bool SvenEnhancerAs::ClientCmd(edict_t* edict, CString& command)
@@ -605,7 +632,7 @@ void* SvenEnhancerEnt::GetData(int index)
 {
 	if (index < 0 || index > gpGlobals->maxEntities)
 		return nullptr;
-	std::unordered_map<int, void*>& target = index <= gpGlobals->maxClients ? g_PlayerData : g_EntityData;
+	std::unordered_map<int, void*>& target = index <= (gpGlobals->maxClients) ? g_PlayerData : g_EntityData;
 	auto it = target.find(index);
 	if (it != target.end())
 		return it->second;
@@ -735,6 +762,19 @@ bool SvenEnhancerEvent::OnGameEvent(CString& key, void* obj, int typeId)
 			sig = "CallbackItem@ item, edict_t@ edict, int requestId, string&in name, string&in value";
 			type = EVENT_PLAYERQUERYCVAR2;
 		}
+		else if (prefix == "custom")
+		{
+			auto customKey = GetCustomEventData(suffix);
+			if (!customKey)
+			{
+				return false;
+			}
+			if(customKey->signature.size() > 0)
+				sig += ", " + customKey->signature;
+			inner = customKey->id;
+			type = EVENT_CUSTOM;
+
+		}
 		else
 			return false;
 	}
@@ -844,6 +884,15 @@ bool SvenEnhancerEvent::OffGameEvent(CString& key, void* obj, int typeId)
 		else if (prefix == "playerquerycvar2") {
 			type = EVENT_PLAYERQUERYCVAR2;
 		}
+		else if (prefix == "custom")
+		{
+			auto customKey = GetCustomEventData(suffix);
+			if (!customKey)
+			{
+				return false;
+			}
+			inner = customKey->id;
+		}
 		else
 			return false;
 	}
@@ -926,7 +975,8 @@ size_t SvenEnhancerEvent::TriggerGameEvent(uint64_t key,  CallbackItem* item, co
 	auto it = g_gameEvents.find(key);
 	if (it == g_gameEvents.end())
 		return 0;
-	if (item)
+	//No need for this event
+	if (item && false)
 	{
 		//item->AddRef();
 		CASServerManager* manager = ASEXT_GetServerManager();
@@ -1028,7 +1078,6 @@ CScriptArray* SvenEnhancerFile::GetFiles(CString& path, bool includeDirectory, C
 	static asITypeInfo* arrInfoRow = eng->GetTypeInfoByDecl("array<string>");
 	int typeId = arrInfoRow->GetTypeId();
 	auto arr = eng->CreateScriptObject(arrInfoRow);
-	eng->NotifyGarbageCollectorOfNewObject(arr, arrInfoRow);
 	auto method = arrInfoRow->GetMethodByName("insertLast");
 	std::filesystem::path _path(path.c_str());
 	std::filesystem::path rootPath = "./svencoop";
@@ -1046,9 +1095,7 @@ CScriptArray* SvenEnhancerFile::GetFiles(CString& path, bool includeDirectory, C
 				fs::path clientPath = fs::relative(entry.path(), abs_rootPath);
 				//auto _fPath = entry.path().lexically_relative(abs_rootPath).generic_string();
 				std::string _fPath = clientPath.generic_string();
-				CString* str = new CString();
-				str->assign(_fPath.c_str(), _fPath.size());
-				ctx->SetArgAddress(0, str);
+				ctx->SetArgAddress(0, TempString(_fPath)); // the array copies it
 			}
 			ctx->Execute();
 			ctx->Unprepare();

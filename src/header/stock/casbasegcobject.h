@@ -17,6 +17,11 @@ public:
     virtual void EnumReferences(asIScriptEngine* engine);
     virtual void ReleaseReferences(asIScriptEngine* engine);
 
+    // Release() deletes through this class, so the destructor must be virtual or
+    // the members of derived objects are never freed. Keep it last: declaring it
+    // earlier would move the other vtable slots.
+    virtual ~CASBaseGCObject() = default;
+
     typedef struct GCRefObject_s {
         void* data;
         asITypeInfo* type;

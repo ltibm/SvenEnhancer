@@ -98,7 +98,7 @@ enginefuncs_t meta_engfuncs = {
 
 	NULL,	// pfnServerCommand()
 	NULL,	// pfnServerExecute()
-	NULL,						// pfnClientCommand()
+	NULL,		// pfnClientCommand()
 
 	NULL,						// pfnParticleEffect()
 	NULL,						// pfnLightStyle()
@@ -232,7 +232,7 @@ enginefuncs_t meta_engfuncs = {
 	Voice_SetClientListening, // pfnVoice_SetClientListening()
 
 	// Added for HL 1109 (no SDK update):
-	NULL,						// pfnGetPlayerAuthId()
+	//Hook_GetPlayerAuthId,		// pfnGetPlayerAuthId()
 
 	// Added 2003/11/10 (no SDK update):
 	NULL,						// pfnSequenceGet()

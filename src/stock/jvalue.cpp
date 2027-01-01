@@ -5,7 +5,7 @@ int JOPT_READ = 1;
 int JOPT_WRITE = 2;
 int JOPT_READWRITE = JOPT_READ | JOPT_WRITE;
 
-JValue::JValue() : json(*new nlohmann::json())
+JValue::JValue() : json()
 {
 
 }
@@ -70,8 +70,7 @@ JValue* JValue::GetByKey(CString& key)
 	{
 		return nullptr;
 	}
-	nlohmann::json jv = json.at(str);
-	JValue* j = new JValue(jv);
+	JValue* j = new JValue(json.at(str));
 	return j;
 }
 
@@ -93,15 +92,13 @@ JValue* JValue::Path(CString& key)
 CString* JValue::GetString()
 {
 	std::string str = TryGetJson<std::string>();
-	CString* cstr = new CString();
-	cstr->assign(str.c_str(), str.length());
-	return cstr;
+	return TempString(str);
 }
 
 CString* JValue::GetStringB(CString& key, bool isPath)
 {	
 	auto str = GetValueOrDefault<std::string>(key.c_str(), isPath);
-	return CreateString(str.c_str());
+	return TempString(str.c_str());
 }
 
 asINT32 JValue::GetInt()
@@ -186,7 +183,7 @@ T TransformValue(const nlohmann::json& jvalue) {
 }
 
 template <typename T>
-void setOffset(nlohmann::json t, void* obj, int offset)
+void setOffset(const nlohmann::json& t, void* obj, int offset)
 {
 	auto tVal = TransformValue<T>(t);
 	*((T*)((uintptr_t)obj + offset)) = (T)tVal;
@@ -262,7 +259,7 @@ void setJValueFromOffset(int typeId, nlohmann::json& json, std::string name, voi
 
 
 //Only primvite types
-void setOffset(int typeId, nlohmann::json& t, void* obj, int offset)
+void setOffset(int typeId, const nlohmann::json& t, void* obj, int offset)
 {
 	if (typeId == asTYPEID_BOOL)
 		setOffset<bool>(t, obj, offset);
@@ -289,7 +286,48 @@ void setOffset(int typeId, nlohmann::json& t, void* obj, int offset)
 }
 
 
-void* getJValue(int typeId, nlohmann::json& t, asIScriptEngine* engine, int curDepth)
+static bool DeserializeNode(const nlohmann::json& json, void* obj, asITypeInfo* type, int curDepth);
+// GetMethodByDecl parses the declaration every time, so only ask when a method has that name
+static asIScriptFunction* FindJsonConfig(asITypeInfo* type)
+{
+	for (asUINT i = 0; i < type->GetMethodCount(); i++)
+	{
+		if (strcmp(type->GetMethodByIndex(i)->GetName(), "__JSConfig") == 0)
+			return type->GetMethodByDecl("void __JSConfig(JSerializeConfig@ config)");
+	}
+	return nullptr;
+}
+void* getJValue(int typeId, const nlohmann::json& t, asIScriptEngine* engine, int curDepth);
+// Everything getJValue returns is owned by the caller. Call this after the script
+// side has copied it or taken its own reference.
+static void freeJValue(int typeId, void* value)
+{
+	if (!value)
+		return;
+	if (typeId == AS_TYPEID_STRING)
+	{
+		CString* str = static_cast<CString*>(value);
+		str->dtor();
+		delete str;
+	}
+	else if (typeId == AS_TYPEID_STRING_T)
+		delete static_cast<string_t*>(value);
+	else if (typeId == asTYPEID_BOOL || typeId == asTYPEID_INT8 || typeId == asTYPEID_UINT8)
+		delete static_cast<asBYTE*>(value);
+	else if (typeId == asTYPEID_INT16 || typeId == asTYPEID_UINT16)
+		delete static_cast<asWORD*>(value);
+	else if (typeId == asTYPEID_INT32 || typeId == asTYPEID_UINT32 || typeId == asTYPEID_FLOAT)
+		delete static_cast<asDWORD*>(value);
+	else if (typeId == asTYPEID_INT64 || typeId == asTYPEID_UINT64 || typeId == asTYPEID_DOUBLE)
+		delete static_cast<asQWORD*>(value);
+	else
+	{
+		auto engine = GetASEngine();
+		if (auto info = engine->GetTypeInfoById(typeId))
+			engine->ReleaseScriptObject(value, info);
+	}
+}
+void* getJValue(int typeId, const nlohmann::json& t, asIScriptEngine* engine, int curDepth)
 {
 	if (typeId == asTYPEID_BOOL)
 	{
@@ -376,12 +414,9 @@ void* getJValue(int typeId, nlohmann::json& t, asIScriptEngine* engine, int curD
 	{
 		if (t.is_object())
 		{
-			asITypeInfo* dictInfo = engine->GetTypeInfoByDecl("dictionary");
+			asITypeInfo* dictInfo = engine->GetTypeInfoById(AS_TYPEID_DICTIONARY);
 			auto dict = engine->CreateScriptObject(dictInfo);
-			engine->NotifyGarbageCollectorOfNewObject(dict, dictInfo);
-			engine->AddRefScriptObject(dict, dictInfo);
-			auto jv = new JValue(t, curDepth + 1);
-			jv->DeserializeB(dict, dictInfo);
+			DeserializeNode(t, dict, dictInfo, curDepth + 1);
 			return dict;
 		}
 	}
@@ -389,11 +424,10 @@ void* getJValue(int typeId, nlohmann::json& t, asIScriptEngine* engine, int curD
 	{
 		if (t.is_number())
 		{
-			asITypeInfo* dateType = engine->GetTypeInfoByDecl("DateTime");
+			asITypeInfo* dateType = engine->GetTypeInfoById(AS_TYPEID_DATETIME);
 			auto dt = engine->CreateScriptObject(dateType);
-			engine->NotifyGarbageCollectorOfNewObject(dt, dateType);
-			auto* dateHelper = new CDateTimeHelper(dt);
-			dateHelper->FillFromUnix(t);
+			CDateTimeHelper dateHelper(dt);
+			dateHelper.FillFromUnix(t);
 			return dt;
 		}
 	}
@@ -434,16 +468,15 @@ void* getJValue(int typeId, nlohmann::json& t, asIScriptEngine* engine, int curD
 
 
 
-			asITypeInfo* anyType = engine->GetTypeInfoByDecl("any");
-			//asITypeInfo* anyType = engine->GetTypeInfoByDecl("any");
+			asITypeInfo* anyType = engine->GetTypeInfoById(AS_TYPEID_ANY);
+			//asITypeInfo* anyType = engine->GetTypeInfoById(AS_TYPEID_ANY);
 			auto any = engine->CreateScriptObject(anyType);
 			CScriptAny2* s = reinterpret_cast<CScriptAny2*>(any);
-			CAnyHelper* helper = new CAnyHelper(s);
 
 			//CScriptAny* s_0 = reinterpret_cast<CScriptAny*>(any);
-			engine->NotifyGarbageCollectorOfNewObject(any, anyType);
 			auto* obj = getJValue(typeId, t, engine, curDepth);
 			s->Store(engine, obj, typeId);
+			freeJValue(typeId, obj);
 			return s;
 			/*
 			CScriptAny2* s = reinterpret_cast<CScriptAny2*>(any);
@@ -471,7 +504,6 @@ void* getJValue(int typeId, nlohmann::json& t, asIScriptEngine* engine, int curD
 	else if (typeId != asTYPEID_VOID) {
 		if (t.is_object() || t.is_array())
 		{
-			JValue* sub = new JValue(t, curDepth + 1);
 			auto info = engine->GetTypeInfoById(typeId);
 			auto factory = getFactoryForCreate(info);
 			if (factory)
@@ -480,19 +512,12 @@ void* getJValue(int typeId, nlohmann::json& t, asIScriptEngine* engine, int curD
 				ctx->Prepare(factory);
 				ctx->Execute();
 				void* obj = ctx->GetReturnObject();
-				void* addr = ctx->GetReturnAddress();
 				if (obj)
-				{
-					sub->DeserializeB(obj, info);
-					engine->ReturnContext(ctx);
 					engine->AddRefScriptObject(obj, info);
-					//ctx->Release();
-					return addr;
-				}
-				else {
-					//ctx->Release();
-				}
 				engine->ReturnContext(ctx);
+				if (obj)
+					DeserializeNode(t, obj, info, curDepth + 1);
+				return obj;
 			}
 		}
 	}
@@ -513,12 +538,26 @@ static asIScriptFunction* getFactoryForCreate(asITypeInfo* type)
 	return nullptr;
 }
 
+// fields that could not be converted; also counts the ones in nested objects
+static thread_local unsigned int g_deserializeErrors = 0;
+
 bool JValue::DeserializeB(void* obj, asITypeInfo* type) {
+	// Filling a dictionary runs no script code, so the tree can be read in place
+	if (type && type->GetTypeId() == AS_TYPEID_DICTIONARY)
+		return DeserializeNode(json, obj, type, curDepth);
+	// Otherwise take one copy for the whole tree, so that a setter which changes this JValue
+	// cannot invalidate the nodes being read; the levels below only take references.
+	const nlohmann::json snapshot = json;
+	return DeserializeNode(snapshot, obj, type, curDepth);
+}
+
+static bool DeserializeNode(const nlohmann::json& json, void* obj, asITypeInfo* type, int curDepth) {
 	if (curDepth >= MAX_DEPTH)
 		return false;
 
-	if (!type)
+	if (!obj || !type)
 		return false;
+	const unsigned int errorsBefore = g_deserializeErrors;
 	auto eng = type->GetEngine();
 	int typeId = type->GetTypeId();
 	auto c = type;
@@ -527,7 +566,7 @@ bool JValue::DeserializeB(void* obj, asITypeInfo* type) {
 	if (isPrimviteType(typeId))
 		return false;
 
-	asIScriptFunction* fnCOnfig = type->GetMethodByDecl("void __JSConfig(JSerializeConfig@ config)");
+	asIScriptFunction* fnCOnfig = FindJsonConfig(type);
 	auto typeName = type->GetName();
 	if (strcmp(typeName, "array") == 0)
 	{
@@ -540,11 +579,28 @@ bool JValue::DeserializeB(void* obj, asITypeInfo* type) {
 			if (s && method)
 			{
 				int elementTypeId = s->m_ElementTypeId;
+				// the JSON array replaces what the script array already holds
+				if (auto resize = type->GetMethodByName("resize"))
+				{
+					ctx->Prepare(resize);
+					ctx->SetObject(s);
+					ctx->SetArgDWord(0, 0);
+					ctx->Execute();
+					ctx->Unprepare();
+				}
 				for (auto it = json.begin(); it != json.end(); ++it)
 				{
-					nlohmann::json jcur = it.value();
+					const nlohmann::json& jcur = it.value();
 
-					auto ptr = getJValue(elementTypeId, jcur, eng, curDepth);
+					void* ptr = nullptr;
+					try
+					{
+						ptr = getJValue(elementTypeId, jcur, eng, curDepth);
+					}
+					catch (const std::exception&)
+					{
+						g_deserializeErrors++;
+					}
 					if (ptr)
 					{
 						ctx->Prepare(method);
@@ -569,13 +625,14 @@ bool JValue::DeserializeB(void* obj, asITypeInfo* type) {
 
 						}
 						ctx->Unprepare();
+						freeJValue(elementTypeId, ptr);
 						//ctx->Release();
 					}
 				}
 			}
 			eng->ReturnContext(ctx);
 
-			return true;
+			return g_deserializeErrors == errorsBefore;
 		}
 		return false;
 	}
@@ -583,48 +640,46 @@ bool JValue::DeserializeB(void* obj, asITypeInfo* type) {
 	{
 		if (json.is_object())
 		{
-			auto dictHelper = new CDictHelper(obj);
+			CDictHelper dictHelper(obj);
 			for (auto it = json.begin(); it != json.end(); ++it)
 			{
-				CString* key = new CString();
-				key->assign(it.key().c_str(), it.key().length());
-				nlohmann::json subValue = it.value();
-				if (subValue.is_number_unsigned())
+				ScopedString scopedKey(it.key());
+				CString* key = scopedKey.get();
+				const nlohmann::json& subValue = it.value();
+				// a script dictionary stores numbers as int64 or double
+				if (subValue.is_boolean())
+				{
+					bool flag = subValue;
+					dictHelper.setByName(*key, &flag, asTYPEID_BOOL);
+				}
+				else if (subValue.is_number_unsigned() && subValue.get<unsigned long long>() > static_cast<unsigned long long>(INT64_MAX))
 				{
 					unsigned long long numB = subValue;
-					dictHelper->setByName(*key, &numB, asTYPEID_UINT64);
+					dictHelper.setByName(*key, &numB, asTYPEID_UINT64);
 				}
 				else if (subValue.is_number_integer())
 				{
-					int numB = subValue;
-					dictHelper->setByName(*key, &numB, asTYPEID_INT32);
-				}
-				else if (subValue.is_number_float())
-				{
-					float numB = subValue;
-					dictHelper->setByName(*key, &numB, asTYPEID_FLOAT);
+					asINT64 numB = subValue.get<asINT64>();
+					dictHelper.setByName(*key, &numB, asTYPEID_INT64);
 				}
 				else if (subValue.is_number())
 				{
 					double numB = subValue;
-					dictHelper->setByName(*key, &numB, asTYPEID_DOUBLE);
+					dictHelper.setByName(*key, &numB, asTYPEID_DOUBLE);
 				}
 				else if (subValue.is_string())
 				{
 					std::string var = subValue;
-					CString* v = new CString();
-					v->assign(var.c_str(), var.length());
-					dictHelper->setByName(*key, v, AS_TYPEID_STRING);
-					v->dtor();
+					ScopedString v(var);
+					dictHelper.setByName(*key, v.get(), AS_TYPEID_STRING);
 				}
 				else if (subValue.is_object())
 				{
-					asITypeInfo* dictInfo = eng->GetTypeInfoByDecl("dictionary");
+					asITypeInfo* dictInfo = eng->GetTypeInfoById(AS_TYPEID_DICTIONARY);
 					auto dict = eng->CreateScriptObject(dictInfo);
-					eng->NotifyGarbageCollectorOfNewObject(dict, dictInfo);
-					auto jvSub = new JValue(subValue, curDepth + 1);
-					jvSub->DeserializeB(dict, dictInfo);
-					dictHelper->setByName(*key, dict, dictInfo->GetTypeId());
+					DeserializeNode(subValue, dict, dictInfo, curDepth + 1);
+					dictHelper.setByName(*key, dict, dictInfo->GetTypeId());
+					eng->ReleaseScriptObject(dict, dictInfo);
 				}
 				else if (subValue.is_array())
 				{
@@ -632,20 +687,19 @@ bool JValue::DeserializeB(void* obj, asITypeInfo* type) {
 					asITypeInfo* arrInfo = eng->GetTypeInfoByDecl("array<any@>");
 					int typeId = arrInfo->GetTypeId();
 					auto arr = eng->CreateScriptObject(arrInfo);
-					eng->NotifyGarbageCollectorOfNewObject(arr, arrInfo);
-					auto jvSub = new JValue(subValue, curDepth + 1);
-					jvSub->DeserializeB(arr, arrInfo);
-					dictHelper->setByName(*key, arr, typeId);
+					DeserializeNode(subValue, arr, arrInfo, curDepth + 1);
+					dictHelper.setByName(*key, arr, typeId);
+					eng->ReleaseScriptObject(arr, arrInfo);
 
 				}
-				key->dtor();
 			}
-			return true;
+			return g_deserializeErrors == errorsBefore;
 		}
 		return false;
 	}
 	JSerializeConfig* config = new JSerializeConfig();
-	config->AddRef();
+	auto releaseConfig = [](JSerializeConfig* c) { c->Release(); };
+	std::unique_ptr<JSerializeConfig, decltype(releaseConfig)> configGuard(config, releaseConfig);
 	if (fnCOnfig)
 	{
 		auto ctxProp = eng->RequestContext();
@@ -689,51 +743,65 @@ bool JValue::DeserializeB(void* obj, asITypeInfo* type) {
 
 
 		//nlohmann::json t = json.at(_alias.size() > 0 ? _alias : nameProp);
-		nlohmann::json t = json[_alias.size() > 0 ? _alias : nameProp];
+		const nlohmann::json& t = json.at(_alias.size() > 0 ? _alias : nameProp);
 		//void* jvl = getJValue(typeId, t, eng, curDepth);
 		auto ctx = eng->RequestContext();
 		int prp = ctx->Prepare(function);
 		ctx->SetObject(obj);
-		if (typeId >= asTYPEID_BOOL && typeId <= asTYPEID_DOUBLE)
+		void* argument = nullptr;
+		try
 		{
-			if (typeId == asTYPEID_BOOL || typeId == asTYPEID_INT8 || typeId == asTYPEID_UINT8)
+			if (typeId >= asTYPEID_BOOL && typeId <= asTYPEID_DOUBLE)
 			{
-				ctx->SetArgByte(0, TransformValue<asBYTE>(t));
-			}
-			else if (typeId == asTYPEID_INT16 || typeId == asTYPEID_UINT16)
-			{
-				ctx->SetArgWord(0, TransformValue<asWORD>(t));
-			}
-			else if (typeId == asTYPEID_INT32 || typeId == asTYPEID_UINT32)
-			{
-				ctx->SetArgDWord(0, TransformValue<asDWORD>(t));
-			}
-			else if (typeId == asTYPEID_INT64 || typeId == asTYPEID_UINT64)
-			{
-				ctx->SetArgQWord(0, TransformValue<asQWORD>(t));
-			}
-			else if (typeId == asTYPEID_FLOAT)
-			{
-				ctx->SetArgFloat(0, TransformValue<float>(t));
-			}
-			else if (typeId == asTYPEID_DOUBLE)
-			{
-				ctx->SetArgDouble(0, TransformValue<double>(t));
-			}
-		}
-		else {
-			void* jvl = getJValue(typeId, t, eng, curDepth);
-			if (typeId & asTYPEID_OBJHANDLE)
-			{
-				ctx->SetArgAddress(0, &jvl);
+				if (typeId == asTYPEID_BOOL)
+				{
+					ctx->SetArgByte(0, TransformValue<bool>(t));
+				}
+				else if (typeId == asTYPEID_INT8 || typeId == asTYPEID_UINT8)
+				{
+					ctx->SetArgByte(0, TransformValue<asBYTE>(t));
+				}
+				else if (typeId == asTYPEID_INT16 || typeId == asTYPEID_UINT16)
+				{
+					ctx->SetArgWord(0, TransformValue<asWORD>(t));
+				}
+				else if (typeId == asTYPEID_INT32 || typeId == asTYPEID_UINT32)
+				{
+					ctx->SetArgDWord(0, TransformValue<asDWORD>(t));
+				}
+				else if (typeId == asTYPEID_INT64 || typeId == asTYPEID_UINT64)
+				{
+					ctx->SetArgQWord(0, TransformValue<asQWORD>(t));
+				}
+				else if (typeId == asTYPEID_FLOAT)
+				{
+					ctx->SetArgFloat(0, TransformValue<float>(t));
+				}
+				else if (typeId == asTYPEID_DOUBLE)
+				{
+					ctx->SetArgDouble(0, TransformValue<double>(t));
+				}
 			}
 			else {
-				ctx->SetArgObject(0, jvl);
+				void* jvl = getJValue(typeId, t, eng, curDepth);
+				argument = jvl;
+				if ((typeId & asTYPEID_OBJHANDLE) && (flag & asTM_INOUTREF))
+				{
+					ctx->SetArgAddress(0, &jvl);
+				}
+				else {
+					ctx->SetArgObject(0, jvl);
 
+				}
 			}
+			ctx->Execute();
 		}
-		int exRes = ctx->Execute();
+		catch (const std::exception&)
+		{
+			g_deserializeErrors++;
+		}
 		eng->ReturnContext(ctx);
+		freeJValue(typeId, argument);
 		//ctx->Release();
 	}
 	int propertyCount = c->GetPropertyCount();
@@ -758,89 +826,93 @@ bool JValue::DeserializeB(void* obj, asITypeInfo* type) {
 		{
 			continue;
 		}
-		//nlohmann::json t = json.at(_alias.size() > 0 ? _alias : name);
-		nlohmann::json t = json[_alias.size() > 0 ? _alias : name];
-		if (typeId >= asTYPEID_BOOL && typeId <= asTYPEID_DOUBLE)
+		try
 		{
-			setOffset(typeId, t, obj, offset);
-		}
-		else if (typeId == AS_TYPEID_STRING)
-		{
-			CString* s = *reinterpret_cast<CString**>(static_cast<uint8_t*>(obj) + offset);
-
-			if (!s)
-				continue;
-
-			std::string str = TransformValue<std::string>(t);
-			s->assign(str.c_str(), str.length());
-		}
-		else if (typeId == AS_TYPEID_STRING_T)
-		{
-			auto strIndex = ALLOC_STRING(TransformValue<std::string>(t).c_str());
-			*((string_t*)((uintptr_t)obj + offset)) = (string_t)strIndex;
-		}
-		else if (typeId == AS_TYPEID_DICTIONARY)
-		{
-			if (t.is_object())
+			//nlohmann::json t = json.at(_alias.size() > 0 ? _alias : name);
+			const nlohmann::json& t = json.at(_alias.size() > 0 ? _alias : name);
+			if (typeId >= asTYPEID_BOOL && typeId <= asTYPEID_DOUBLE)
 			{
-				void* dict = *reinterpret_cast<CScriptArray**>(static_cast<uint8_t*>(obj) + offset);
-				asITypeInfo* dictInfo = eng->GetTypeInfoByDecl("dictionary");
-				if (!dict)
-				{
-					dict = eng->CreateScriptObject(dictInfo);
-					eng->NotifyGarbageCollectorOfNewObject(dict, dictInfo);
-					*reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset) = &dict;
-				}
-				auto jvSub = new JValue(t, curDepth + 1);
-				jvSub->DeserializeB(dict, dictInfo);
+				setOffset(typeId, t, obj, offset);
 			}
-		}
-		else if (typeId == AS_TYPEID_DATETIME)
-		{
-			if (t.is_number())
+			else if (typeId == AS_TYPEID_STRING)
 			{
-				void* datetime = *reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset);
-				auto* dateHelper = new CDateTimeHelper(datetime);
-				dateHelper->FillFromUnix(t);
+				CString* s = *reinterpret_cast<CString**>(static_cast<uint8_t*>(obj) + offset);
+
+				if (!s)
+					continue;
+
+				std::string str = TransformValue<std::string>(t);
+				s->assign(str.c_str(), str.length());
 			}
-		}
-		else if (typeId != asTYPEID_VOID)
-		{
-			auto info = eng->GetTypeInfoById(typeId);
-			if (t.is_array() || t.is_object())
+			else if (typeId == AS_TYPEID_STRING_T)
 			{
-				JValue* sub = new JValue(t, curDepth + 1);
-				void* newObj = *reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset);
-				if (newObj)
+				auto strIndex = ALLOC_STRING(TransformValue<std::string>(t).c_str());
+				*((string_t*)((uintptr_t)obj + offset)) = (string_t)strIndex;
+			}
+			else if (typeId == AS_TYPEID_DICTIONARY)
+			{
+				if (t.is_object())
 				{
-					sub->Deserialize(newObj, typeId);
-				}
-				else {
-					JValue* sub = new JValue(t, curDepth + 1);
-					auto info = eng->GetTypeInfoById(typeId);
-					auto n = info->GetName();
-					auto factory = getFactoryForCreate(info);
-					if (factory)
+					void* dict = *reinterpret_cast<CScriptArray**>(static_cast<uint8_t*>(obj) + offset);
+					asITypeInfo* dictInfo = eng->GetTypeInfoById(AS_TYPEID_DICTIONARY);
+					if (!dict)
 					{
-						auto ctx = eng->RequestContext();
-						ctx->Prepare(factory);
-						ctx->Execute();
-						void* newObjSub = ctx->GetReturnAddress();
-						void* retobj = ctx->GetReturnObject();
-						//ctx->Release();
-						if (newObjSub)
+						dict = eng->CreateScriptObject(dictInfo); // the member owns it
+						*reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset) = dict;
+					}
+					DeserializeNode(t, dict, dictInfo, curDepth + 1);
+				}
+			}
+			else if (typeId == AS_TYPEID_DATETIME)
+			{
+				if (t.is_number())
+				{
+					void* datetime = *reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset);
+					CDateTimeHelper dateHelper(datetime);
+					dateHelper.FillFromUnix(t);
+				}
+			}
+			else if (typeId != asTYPEID_VOID)
+			{
+				auto info = eng->GetTypeInfoById(typeId);
+				if (t.is_array() || t.is_object())
+				{
+					void* newObj = *reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset);
+					if (newObj)
+					{
+						// newObj is already the object, not the address of a handle
+						DeserializeNode(t, newObj, eng->GetTypeInfoById(typeId & ~asTYPEID_OBJHANDLE), curDepth + 1);
+					}
+					else {
+						auto info = eng->GetTypeInfoById(typeId);
+						auto n = info->GetName();
+						auto factory = getFactoryForCreate(info);
+						if (factory)
 						{
-							sub->DeserializeB(newObjSub, info);
-							eng->AddRefScriptObject(retobj, info);
-							*reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset) = newObjSub;
+							auto ctx = eng->RequestContext();
+							ctx->Prepare(factory);
+							ctx->Execute();
+							void* newObjSub = ctx->GetReturnAddress();
+							void* retobj = ctx->GetReturnObject();
+							//ctx->Release();
+							if (newObjSub)
+							{
+								DeserializeNode(t, newObjSub, info, curDepth + 1);
+								eng->AddRefScriptObject(retobj, info);
+								*reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset) = newObjSub;
+							}
+							eng->ReturnContext(ctx);
 						}
-						eng->ReturnContext(ctx);
 					}
 				}
 			}
 		}
+		catch (const std::exception&)
+		{
+			g_deserializeErrors++;
+		}
 	}
-	return true;
+	return g_deserializeErrors == errorsBefore;
 }
 
 //DEPRECATED
@@ -914,7 +986,11 @@ bool JValue::FillFromObject(void* obj, asITypeInfo* type)
 
 nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int otherTypeId, int depth)
 {
-	int baseTypeId = otherTypeId > 0 ? otherTypeId : type->GetTypeId();
+	// null handles (array elements, dictionary@ members)
+	if (!obj)
+		return nullptr;
+	// obj is always the object itself, so a handle type id means the same as the plain one
+	int baseTypeId = (otherTypeId > 0 ? otherTypeId : type->GetTypeId()) & ~(asTYPEID_OBJHANDLE | asTYPEID_HANDLETOCONST);
 	if (isPrimviteType(baseTypeId))
 	{
 		if (baseTypeId == asTYPEID_BOOL)
@@ -939,7 +1015,7 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 			return *reinterpret_cast<float*>(obj);
 		else if (baseTypeId == asTYPEID_DOUBLE)
 			return *reinterpret_cast<double*>(obj);
-		else if (baseTypeId = AS_TYPEID_STRING)
+		else if (baseTypeId == AS_TYPEID_STRING)
 		{
 			CString* s = reinterpret_cast<CString*>(obj);
 			std::string str = s->c_str();
@@ -953,9 +1029,8 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 		}
 		else if (baseTypeId == AS_TYPEID_DATETIME)
 		{
-			void* datetime = *reinterpret_cast<void**>(obj);
-			auto* dateHelper = new CDateTimeHelper(datetime);
-			return dateHelper->ToUnix();
+			CDateTimeHelper dateHelper(obj);
+			return dateHelper.ToUnix();
 		}
 		return nullptr;
 	}
@@ -975,7 +1050,7 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 	auto eng = type->GetEngine();
 
 
-	asIScriptFunction* fnCOnfig = type->GetMethodByDecl("void __JSConfig(JSerializeConfig@ config)");
+	asIScriptFunction* fnCOnfig = FindJsonConfig(type);
 	auto typeName = type->GetName();
 	if (strcmp(typeName, "array") == 0)
 	{
@@ -1015,8 +1090,9 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 				void* obj = ctx->GetReturnAddress();
 				void* objb = ctx->GetReturnObject();
 
-				void* newObj = *reinterpret_cast<void**>(static_cast<uint8_t*>(obj));
-				jarray.push_back(this->FillFromObjectPrv(isPrimviteType(elementTypeId) || isSpecialType(elementTypeId) ? obj : newObj, arrT, arrT == nullptr ? elementTypeId : 0, depth++));
+				// only a handle element holds a pointer; reading one from a smaller element would run past the buffer
+				void* value = isPrimviteType(elementTypeId) || isSpecialType(elementTypeId) ? obj : *reinterpret_cast<void**>(obj);
+				jarray.push_back(this->FillFromObjectPrv(value, arrT, arrT == nullptr ? elementTypeId : 0, depth + 1));
 				ctx->Unprepare();
 			}
 			eng->ReturnContext(ctx);
@@ -1027,29 +1103,30 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 	}
 	if (baseTypeId == AS_TYPEID_DICTIONARY)
 	{
-		CDictHelper* dictHelper = new CDictHelper(obj);
+		CDictHelper dictHelper(obj);
 		nlohmann::json jobject = nlohmann::json::object();
-		auto keys = dictHelper->getKeys();
+		auto keys = dictHelper.getKeys();
 		//auto keysv2 = dictHelper->getKeysV2();
 		auto size = keys->size();
 		for (size_t i = 0; i < size; i++)
 		{
 
 			auto key = static_cast<CString*>(Array_At(keys, i));
-			CString* cstr = new CString();
-			cstr->assign(key->c_str(), strlen(key->c_str()));
-			auto dictValue = dictHelper->getByName(*cstr);
+			ScopedString cstr(key->c_str(), strlen(key->c_str()));
+			auto dictValue = dictHelper.getByName(*cstr.get());
 			if (dictValue)
 			{
 				void* addr = (void*)dictValue->GetAddressOfValue();
 				auto dTypeId = dictValue->GetTypeId();
 				auto dType = eng->GetTypeInfoById(dTypeId);
-				void* newObj = *reinterpret_cast<void**>(static_cast<uint8_t*>(addr));
-				jobject[key->c_str()] = this->FillFromObjectPrv(isPrimviteType(dTypeId) || isSpecialType(dTypeId) ? addr : addr, dType, dType == nullptr ? dTypeId : 0, depth++);
-				//jobject[key->c_str()] = this->FillFromObjectPrv(newObj, dType, dType == nullptr ? dictValue->GetTypeId() : 0);
+				// for a handle, addr is the address of the pointer to the object
+				void* value = (dTypeId & asTYPEID_OBJHANDLE) ? *reinterpret_cast<void**>(addr) : addr;
+				jobject[key->c_str()] = this->FillFromObjectPrv(value, dType, dType == nullptr ? dTypeId : 0, depth + 1);
 			}
-			cstr->dtor();
+
 		}
+		static asITypeInfo* keysType = eng->GetTypeInfoByDecl("array<string>");
+		eng->ReleaseScriptObject(keys, keysType);
 		return jobject;
 	}
 	if (baseTypeId == AS_TYPEID_ANY)
@@ -1058,6 +1135,10 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 		if (s)
 		{
 			int anyId = s->value.typeId;
+			if (anyId == asTYPEID_VOID) // empty any
+				return nullptr;
+			if (anyId == asTYPEID_BOOL)
+				return s->value.valueInt != 0;
 			if (isNumericType(anyId))
 			{
 				if (anyId == asTYPEID_DOUBLE || anyId == asTYPEID_FLOAT)
@@ -1070,13 +1151,14 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 			}
 			void* ref = s->value.valueObj;
 			auto dType = eng->GetTypeInfoById(anyId);
-			return FillFromObjectPrv(ref, dType, dType == nullptr ? anyId : 0, depth++);
+			return FillFromObjectPrv(ref, dType, dType == nullptr ? anyId : 0, depth + 1);
 		}
 
 
 	}
 	JSerializeConfig* config = new JSerializeConfig();
-	config->AddRef();
+	auto releaseConfig = [](JSerializeConfig* c) { c->Release(); };
+	std::unique_ptr<JSerializeConfig, decltype(releaseConfig)> configGuard(config, releaseConfig);
 
 	if (fnCOnfig)
 	{
@@ -1114,7 +1196,7 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 			_alias = nameProp;
 		}
 		if (_alias.size() == 0)
-			_alias = name;
+			_alias = nameProp;
 		auto mtype = eng->GetTypeInfoById(typeId);
 		auto ctx = eng->RequestContext();
 		ctx->Prepare(function);
@@ -1155,26 +1237,16 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 		}
 		else if (typeId != asTYPEID_VOID)
 		{
+			asDWORD returnFlags = 0;
+			function->GetReturnTypeId(&returnFlags);
+			// null when the getter failed
 			void* rObj = ctx->GetReturnAddress();
-			void* robbj = ctx->GetReturnObject();
-			eng->AddRefScriptObject(robbj, mtype);
+			// only a returned reference to a handle needs a dereference; a returned handle is the object
+			if (rObj && (typeId & asTYPEID_OBJHANDLE) && (returnFlags & asTM_INOUTREF))
+				rObj = *(void**)rObj;
+			json[_alias] = this->FillFromObjectPrv(rObj, mtype, 0, depth + 1);
+			// the context owns a value returned by the getter, so give it back only now
 			eng->ReturnContext(ctx);
-			if (typeId & asTYPEID_OBJHANDLE)
-			{
-				void* actualObj = *(void**)rObj;
-				if (actualObj)
-					json[_alias] = this->FillFromObjectPrv(actualObj, mtype, 0, depth++);
-				else
-					json[_alias] = nullptr;
-			}
-			else
-			{
-				if (rObj)
-					json[_alias] = this->FillFromObjectPrv(rObj, mtype, 0, depth++);
-				else
-					json[_alias] = nullptr;
-			}
-
 		}
 
 		//ctx->Release();
@@ -1226,14 +1298,14 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 		else if (typeId == AS_TYPEID_DICTIONARY)
 		{
 			void* newObj = *reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset);
-			asITypeInfo* dictInfo = eng->GetTypeInfoByDecl("dictionary");
-			json[_alias] = this->FillFromObjectPrv(newObj, dictInfo, 0, depth++);
+			asITypeInfo* dictInfo = eng->GetTypeInfoById(AS_TYPEID_DICTIONARY);
+			json[_alias] = this->FillFromObjectPrv(newObj, dictInfo, 0, depth + 1);
 		}
 		else if (typeId == AS_TYPEID_DATETIME)
 		{
 			void* datetime = *reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + offset);
-			auto* dateHelper = new CDateTimeHelper(datetime);
-			json[_alias] = dateHelper->ToUnix();
+			CDateTimeHelper dateHelper(datetime);
+			json[_alias] = dateHelper.ToUnix();
 		}
 		else if (typeId != asTYPEID_VOID)
 		{
@@ -1246,7 +1318,7 @@ nlohmann::json JValue::FillFromObjectPrv(void* obj, asITypeInfo* type, int other
 			{
 				if (newObj)
 				{
-					json[_alias] = this->FillFromObjectPrv(newObj, info, 0, depth++);
+					json[_alias] = this->FillFromObjectPrv(newObj, info, 0, depth + 1);
 				}
 				else {
 					json[_alias] = nullptr;
@@ -1288,12 +1360,15 @@ CString* JValue::ToString()
 	return ToStringI(-1);
 }
 
+// replace invalid UTF-8 (player names) instead of throwing
+static std::string DumpJson(const nlohmann::json& value, int indent)
+{
+	return value.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 CString* JValue::ToStringI(int indent)
 {
-	CString* str = new CString();
-	auto dumped = json.dump(indent);
-	str->assign(dumped.c_str(), dumped.size());
-	return str;
+	return TempString(DumpJson(json, indent));
 }
 
 CString* JValue::ToStringB(CString& key, bool isPath, int indent)
@@ -1303,16 +1378,13 @@ CString* JValue::ToStringB(CString& key, bool isPath, int indent)
 	try
 	{
 		nlohmann::json& jv = isPath ? json.at(nlohmann::json::json_pointer(key.c_str())) : json.at(key.c_str());
-		CString* str = new CString();
-		auto dumped = jv.dump(indent);
-		str->assign(dumped.c_str(), dumped.size());
-		return str;
+		return TempString(DumpJson(jv, indent));
 	}
 	catch (const std::exception&)
 	{
 			
 	}
-	return CreateString("");
+	return TempString("");
 }
 
 void JValue::SaveToFile(CString& path)
@@ -1328,7 +1400,7 @@ void JValue::SaveToFileI(CString& path, int indent)
 	try
 	{
 		std::ofstream out(full);
-		out << json.dump(indent);
+		out << DumpJson(json, indent);
 	}
 	catch (const std::exception&)
 	{
@@ -1365,7 +1437,7 @@ bool JValue::SetByKey(CString& key, void* obj, int typeId)
 	auto jv =   FillFromObjectPrv(obj, type, typeId, 0);
 	try
 	{
-		json[key.c_str()] = jv;	
+		json[key.c_str()] = std::move(jv);	
 		return true;
 
 	}
@@ -1387,7 +1459,7 @@ bool JValue::SetByPath(CString& key, void* obj, int typeId)
 	auto jv = FillFromObjectPrv(obj, type, typeId, 0);
 	try
 	{
-		json[nlohmann::json::json_pointer(key.c_str())] = jv;
+		json[nlohmann::json::json_pointer(key.c_str())] = std::move(jv);
 		return true;
 
 	}
@@ -1484,7 +1556,7 @@ bool JValue::SetByIndex(size_t index, void* obj, int typeId)
 	auto jv = FillFromObjectPrv(obj, type, typeId, 0);
 	try
 	{
-		json[index] = jv;
+		json[index] = std::move(jv);
 		return true;
 
 	}
@@ -1520,7 +1592,7 @@ bool JValue::Add(void* obj, int typeId)
 	auto jv = FillFromObjectPrv(obj, type, typeId, 0);
 	try
 	{
-		json.push_back(jv);
+		json.push_back(std::move(jv));
 		return true;
 
 	}
@@ -1555,20 +1627,17 @@ void* JValue::GetKeys()
 	static asITypeInfo* arrInfo = eng->GetTypeInfoByDecl("array<string>");
 	int typeId = arrInfo->GetTypeId();
 	auto arr = eng->CreateScriptObject(arrInfo);
-	eng->NotifyGarbageCollectorOfNewObject(arr, arrInfo);
 	if(!json.is_object())
 		return arr;
 	auto ctx = eng->RequestContext();
 	auto method = arrInfo->GetMethodByName("insertLast");
 	for (auto& [key, value] : json.items()) {
-		CString* s = new CString();
-		s->assign(key.c_str(), key.length());
+		ScopedString s(key);
 		ctx->Prepare(method);
 		ctx->SetObject(arr);
-		ctx->SetArgObject(0, s);
+		ctx->SetArgObject(0, s.get());
 		ctx->Execute();
 		ctx->Unprepare();
-		s->dtor();
 	}
 	eng->ReturnContext(ctx);
 	auto it = json.begin();
@@ -1680,7 +1749,7 @@ void RegisterJValue(asIScriptEngine* engine)
 	r = engine->RegisterObjectMethod("JValue", "bool RemoveByIndex(uint index)", asMETHOD(JValue, RemoveByIndex), thisCall); assert(r >= 0);
 	r = engine->RegisterObjectMethod("JValue", "bool RemoveByPath(string&in key)", asMETHOD(JValue, RemoveByPath), thisCall); assert(r >= 0);
 	r = engine->RegisterObjectMethod("JValue", "uint Count()", asMETHOD(JValue, Count), thisCall); assert(r >= 0);
-	r = engine->RegisterObjectMethod("JValue", "array<string>& GetKeys()", asMETHOD(JValue, GetKeys), thisCall); assert(r >= 0);
+	r = engine->RegisterObjectMethod("JValue", "array<string>@ GetKeys()", asMETHOD(JValue, GetKeys), thisCall); assert(r >= 0);
 	r = engine->RegisterObjectMethod("JValue", "JvalueType GetType()", asMETHOD(JValue, GetType), thisCall); assert(r >= 0);
 
 
@@ -1711,6 +1780,20 @@ void RegisterJValue(asIScriptEngine* engine)
 
 JSerializeConfig::JSerializeConfig()
 {
+}
+JSerializeConfig::~JSerializeConfig()
+{
+	FreeDefs();
+}
+void JSerializeConfig::FreeDefs()
+{
+	for (auto& [name, def] : propInfo)
+	{
+		delete def->readProp;
+		delete def->writeProp;
+		delete def;
+	}
+	propInfo.clear();
 }
 
 JSerializeConfig* JSerializeConfig::Ignore(CString& name)
@@ -1765,7 +1848,7 @@ JSerializeConfig::JPropDef* JSerializeConfig::GetPropDef(std::string name)
 JSerializeConfig* JSerializeConfig::Clear()
 {
 	this->AddRef();
-	this->propInfo.clear();
+	FreeDefs();
 	return this;
 }
 

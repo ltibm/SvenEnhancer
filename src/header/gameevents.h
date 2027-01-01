@@ -1,12 +1,27 @@
 #pragma once
 #include <svenenhancer.h>
 static std::unordered_map<int, std::string> g_userinfoCache;
+
+
 inline int Hook_ClientConnect(edict_t* pEntity, const char* pszName, const char* pszAddress, char szRejectReason[128])
 {
 	auto adminState = GetAdminState(pEntity);
 	int id = ENTINDEX(pEntity);
 	if (id >= 0 && id <= 32)
 	{
+		PlayerState& playerState = g_SE->g_PlayerState[id];
+		std::string newAddress;
+		std::string address(pszAddress);
+		size_t pos = address.rfind(':');
+		if (pos != std::string::npos)
+			newAddress = address.substr(0, pos);
+		else
+			newAddress = address;
+		playerState.ipAddress.assign(newAddress.c_str(), newAddress.length());
+
+		playerState.steamId.assign(GetSteamID(pEntity), strlen(GetSteamID(pEntity)));
+		playerState.timeStamp = time(nullptr);
+
 		VoiceState& voiceState = g_SE->g_VoiceState[id];
 		voiceState.isMuted = false;
 		voiceState.teamId = 0;
@@ -15,6 +30,12 @@ inline int Hook_ClientConnect(edict_t* pEntity, const char* pszName, const char*
 	}
 	SET_META_RESULT(MRES_IGNORED);
 	return 1;
+}
+inline const char* Hook_GetPlayerAuthId(edict_t* edict)
+{
+	SET_META_RESULT(MRES_IGNORED);
+	return GetSteamID(edict);
+
 }
 inline void Hook_CvarSetFloat(const char* name, float value)
 {
@@ -35,11 +56,18 @@ inline void Hook_ClientDisconnect(edict_t* pEntity)
 	g_userinfoCache.erase(id);
 	if (id >= 0 && id <= 32)
 	{
+		PlayerState& playerState = g_SE->g_PlayerState[id];
+		playerState.ipAddress.assign("", 0);
+		playerState.steamId.assign("", 0);
+		playerState.timeStamp = 0;
+
 		VoiceState& voiceState = g_SE->g_VoiceState[id];
 		voiceState.isMuted = false;
 		voiceState.teamId = 0;
 		voiceState.isAdmin = false;
 		voiceState.level = 0;
+
+
 	}
 }
 inline void Hook_CvarValue(const edict_t* pEnt, const char* value)
@@ -58,6 +86,7 @@ inline void Hook_CvarValue(const edict_t* pEnt, const char* value)
 	args.push_back(arg2);
 
 	g_SEEvent.TriggerGameEvent(key, item, args);
+	item->Release();
 	SET_META_RESULT(MRES_IGNORED);
 }
 inline void Hook_CvarValue2(const edict_t* pEnt, int requestID, const char* cvarName, const char* value)
@@ -86,6 +115,7 @@ inline void Hook_CvarValue2(const edict_t* pEnt, int requestID, const char* cvar
 	args.push_back(arg3);
 
 	g_SEEvent.TriggerGameEvent(key, item, args);
+	item->Release();
 	SET_META_RESULT(MRES_IGNORED);
 }
 inline qboolean Voice_SetClientListening(int receiver, int sender, qboolean listen)
@@ -96,14 +126,22 @@ inline qboolean Voice_SetClientListening(int receiver, int sender, qboolean list
 		RETURN_META_VALUE(MRES_IGNORED, listen);
 	VoiceState& senderState = g_SE->g_VoiceState[sender];
 	VoiceState& receiverState = g_SE->g_VoiceState[receiver];
+	bool mutePlayer = false;
+
 	if (senderState.isMuted)
-		RETURN_META_VALUE(MRES_SUPERCEDE, 0);
+		mutePlayer = true;
 	if (senderState.teamId != receiverState.teamId)
+		mutePlayer = true;
+	if (g_SE->voice_AdminOnly && !senderState.isAdmin)
+		mutePlayer = true;
+	if (g_SE->voice_MinLevel > 0 && !senderState.isAdmin && senderState.level < g_SE->voice_MinLevel)
+		mutePlayer = true;
+
+	if(mutePlayer)
+	{
+		g_engfuncs.pfnVoice_SetClientListening(receiver, sender, false);
 		RETURN_META_VALUE(MRES_SUPERCEDE, 0);
-	if (g_SE->voice_AdminOnly && senderState.isAdmin)
-		RETURN_META_VALUE(MRES_SUPERCEDE, 0);
-	if(g_SE->voice_MinLevel > 0 && !senderState.isAdmin && senderState.level < g_SE->voice_MinLevel)
-		RETURN_META_VALUE(MRES_SUPERCEDE, 0);
+	}
 
 	RETURN_META_VALUE(MRES_IGNORED, listen);
 }
@@ -115,9 +153,11 @@ inline const char* Hook_GetGameDescription()
 	if (item->ReturnCode == 1)
 	{
 		static std::string ret = item->ReturnString.c_str();
+		item->Release();
 		SET_META_RESULT(MRES_SUPERCEDE);
 		return ret.c_str();
 	}
+	item->Release();
 	//fix
 	SET_META_RESULT(MRES_IGNORED);
 	return {};
@@ -143,7 +183,9 @@ inline void Hook_KeyValue(edict_t* pentKeyvalue, KeyValueData* pkvd)
 	argc.objVal = pkvd;
 	args.push_back(argc);
 	g_SEEvent.TriggerGameEvent(key, item, args);
-	if (item->ReturnCode == 1)
+	const bool supercede = item->ReturnCode == 1;
+	item->Release();
+	if (supercede)
 	{
 		SET_META_RESULT(MRES_SUPERCEDE);
 		return;
@@ -190,12 +232,13 @@ inline void Hook_ClientUserInfoChanged(edict_t* edict, char* infobuffer)
 			SET_META_RESULT(MRES_SUPERCEDE);
 		}
 	}
+	item->Release();
 	SET_META_RESULT(MRES_IGNORED);
 }
 
 inline CString* KVD_ClassName(KeyValueData* pThis)
 {
-	return CreateString(pThis->szClassName);
+	return TempString(pThis->szClassName);
 }
 inline void KVD_SetClassName(KeyValueData* pThis, CString& value)
 {
@@ -206,7 +249,7 @@ inline void KVD_SetClassName(KeyValueData* pThis, CString& value)
 }
 inline CString* KVD_KeyName(KeyValueData* pThis)
 {
-	return CreateString(pThis->szKeyName);
+	return TempString(pThis->szKeyName);
 }
 inline void KVD_SetKeyName(KeyValueData* pThis, CString& value)
 {
@@ -224,7 +267,7 @@ inline void KVD_SetKeyValue(KeyValueData* pThis, CString& value)
 }
 inline CString* KVD_KeyValue(KeyValueData* pThis)
 {	
-	return CreateString(pThis->szValue);
+	return TempString(pThis->szValue);
 }
 inline void RegisterSEEventsContext(CASDocumentation* pASDoc, asIScriptEngine* engine) {
 	engine->RegisterObjectType("SEKeyValueData", 0, asOBJ_REF | asOBJ_NOCOUNT);

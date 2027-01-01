@@ -15,41 +15,31 @@ void* mysqlHandle;
 
 
 
+// uses the MariaDB client library that ships with the game
 void RegisterMysql() {
 	namespace fs = std::filesystem;
 
-	std::string pluginPath = GET_PLUGIN_PATH(PLID);
-	pluginPath = pluginPath.substr(0, pluginPath.find_last_of("/\\"));
-
-#ifdef _WIN32 
-	std::string libPath = pluginPath + "\\se_libs\\libmysql.dll";
-#else
-	std::string libPath = pluginPath + "/se_libs/libmysqlclient.so";
-#endif
-	fs::path p = libPath;
-	if (fs::exists(p) && fs::is_regular_file(p))
-	{
 #ifdef _WIN32
-		HMODULE lib = GetModuleHandleA(p.string().c_str());
-		if (!lib)
-			lib = LoadLibraryA(p.string().c_str());
+	fs::path path = fs::path(GET_GAME_INFO(PLID, GINFO_GAMEDIR)) / "libmariadb.dll";
 #else
-		void* lib = dlopen(p.string().c_str(), RTLD_NOLOAD);
-		if (!lib)
-			lib = dlopen(libPath.c_str(), RTLD_LAZY);
+	fs::path path = fs::path(GET_GAME_INFO(PLID, GINFO_GAMEDIR)) / "dlls" / "libmariadb.so";
 #endif
-		if (!lib)
-		{
-			SE_PRINT("Failed to load MySql library");
-		}
-		else {
-			mysqlHandle = lib;
-			RegisterMysqlSymbols();
-		}
+	std::string libPath = path.make_preferred().string();
+
+#ifdef _WIN32
+	mysqlHandle = LoadLibraryA(libPath.c_str());
+	std::string reason = mysqlHandle ? "" : "error " + std::to_string(GetLastError());
+#else
+	mysqlHandle = dlopen(libPath.c_str(), RTLD_NOW);
+	std::string reason = mysqlHandle ? "" : dlerror();
+#endif
+	if (!mysqlHandle)
+	{
+		std::string message = "[Sven Enhancer] Failed to load MySql library " + libPath + ": " + reason + "\r\n";
+		g_engfuncs.pfnServerPrint(message.c_str());
+		return;
 	}
-	else {
-		SE_PRINT("MySql Library Not Found");
-	}
+	RegisterMysqlSymbols();
 }
 
 void RegisterMysqlSymbols()
@@ -68,9 +58,9 @@ void RegisterMysqlSymbols()
 	MysqlFn.num_rows = GetSymbol<decltype(&mysql_num_rows)>(mysqlHandle, "mysql_num_rows");
 	MysqlFn.num_fields = GetSymbol<decltype(&mysql_num_fields)>(mysqlHandle, "mysql_num_fields");
 	MysqlFn.escape_string = GetSymbol<decltype(&mysql_real_escape_string)>(mysqlHandle, "mysql_real_escape_string");
-	MysqlFn.escape_string_quote = GetSymbol<decltype(&mysql_real_escape_string_quote)>(mysqlHandle, "mysql_real_escape_string_quote");
 	MysqlFn.ping = GetSymbol<decltype(&mysql_ping)>(mysqlHandle, "mysql_ping");
 	MysqlFn.use_result = GetSymbol<decltype(&mysql_use_result)>(mysqlHandle, "mysql_use_result");
+	MysqlFn.thread_end = GetSymbol<decltype(&mysql_thread_end)>(mysqlHandle, "mysql_thread_end");
 	MysqlFn.loaded = MysqlFn.init && MysqlFn.real_connect && MysqlFn._close && MysqlFn.query && MysqlFn.error && MysqlFn.ping && MysqlFn.use_result;
 }
 
@@ -141,6 +131,13 @@ void RegisterMysqlAngelScript(asIScriptEngine* engine) {
 	r = engine->RegisterObjectMethod("MySqlConnection", "string& Escape(string&in input) const", asMETHOD(MySqlConnection, Escape), asCALL_THISCALL); assert(r >= 0);
 	r = engine->RegisterObjectMethod("MySqlConnection", "string& EscapeQuote(string&in input, char quote) const", asMETHOD(MySqlConnection, EscapeQuote), asCALL_THISCALL); assert(r >= 0);
 
+	// parameters and background queries, same shape as SQLiteConnection
+	r = engine->RegisterFuncdef("void MySqlResultCallback(array<MySqlRow@>@ rows, any@ userdata = null)"); assert(r >= 0);
+	r = engine->RegisterObjectMethod("MySqlConnection", "bool Query(const string &in query, dictionary@ params)", asMETHOD(MySqlConnection, QueryParams), asCALL_THISCALL); assert(r >= 0);
+	r = engine->RegisterObjectMethod("MySqlConnection", "array<MySqlRow@>@ Execute(const string &in query, dictionary@ params = null)", asMETHOD(MySqlConnection, Execute), asCALL_THISCALL); assert(r >= 0);
+	r = engine->RegisterObjectMethod("MySqlConnection", "bool ExecuteAsync(const string &in query, MySqlResultCallback@ callback, any@ userdata = null)", asMETHOD(MySqlConnection, ExecuteAsync), asCALL_THISCALL); assert(r >= 0);
+	r = engine->RegisterObjectMethod("MySqlConnection", "bool ExecuteAsync(const string &in query, dictionary@ params, MySqlResultCallback@ callback, any@ userdata = null)", asMETHOD(MySqlConnection, ExecuteAsyncParams), asCALL_THISCALL); assert(r >= 0);
+
 
 
 }
@@ -151,17 +148,15 @@ MySqlConnection::MySqlConnection() {
 
 }
 MySqlConnection::~MySqlConnection() {
-	if (this->IsOpened())
-	{
-		this->Close();
-	}
-
+	// the handle exists even while the connection is closed
+	if (this->connection)
+		MysqlFn._close(this->connection);
 }
 bool MySqlConnection::Init(MySqlConnectionConfig* config)
 {
 	if (!MysqlFn.loaded)
 		return false;
-	this->config = config;
+	this->config = std::make_unique<MySqlConnectionConfig>(*config);
 	this->connection = MysqlFn.init(nullptr);
 	if (this->connection)
 		return true;
@@ -169,39 +164,35 @@ bool MySqlConnection::Init(MySqlConnectionConfig* config)
 }
 bool MySqlConnection::Open()
 {
-	if (this->IsOpened())
+	if (this->_isopened || !this->connection)
 		return false;
-	if (this->connection)
-	{
-		auto hash = this->config->GetHash();
-
-
-
-		unsigned int ssl_mode = SSL_MODE_DISABLED;
-		MysqlFn.options(this->connection, MYSQL_OPT_SSL_MODE, &ssl_mode);
-		if (MysqlFn.real_connect(this->connection, this->config->host.c_str(), this->config->username.c_str(), this->config->password.c_str(), this->config->database.c_str(), this->config->port, nullptr, 0))
-		{
-			return true;
-		}
-	}
-	return false;
+	this->_isopened = MysqlFn.real_connect(this->connection, this->config->host.c_str(), this->config->username.c_str(), this->config->password.c_str(), this->config->database.c_str(), this->config->port, nullptr, 0) != nullptr;
+	this->lastError.clear();
+	if (this->_isopened)
+		this->StartAsync();
+	return this->_isopened;
 }
 bool MySqlConnection::IsOpened()
 {
-	return !this->connection || _isopened;
+	return this->_isopened;
 }
 
 void MySqlConnection::Close()
 {
-	if (this->IsOpened())
-	{
-		MysqlFn._close(this->connection);
-	}
+	if (!this->_isopened)
+		return;
+	MysqlFn._close(this->connection);
+	// mysql_close frees the handle, Open() and Escape() need a new one
+	this->connection = MysqlFn.init(nullptr);
+	this->_isopened = false;
+	// queued queries keep their connection until they are done
+	this->link.reset();
 }
 bool MySqlConnection::Query(CString* query)
 {
 	if (!query || !this->connection)
 		return 0;
+	this->lastError.clear();
 	auto result = MysqlFn.query(this->connection, query->c_str());
 	return result == 0;
 }
@@ -217,47 +208,51 @@ bool MySqlConnection::Available()
 }
 CString* MySqlConnection::GetError()
 {
+	if (!this->lastError.empty())
+		return TempString(this->lastError.c_str());
 	if (!this->connection)
 		return nullptr;
 	auto error = MysqlFn.error(this->connection);
 	if (error)
 	{
-		CString* str = new CString();
-		str->assign(error, strlen(error));
-		return str;
+		return TempString(error);
 	}
 	return nullptr;
+}
+std::string MySqlEscape(MYSQL* connection, const std::string& input)
+{
+	std::vector<char> escaped(input.size() * 2 + 1);
+	unsigned long len = MysqlFn.escape_string(connection, escaped.data(), input.c_str(), static_cast<unsigned long>(input.size()));
+	return len < escaped.size() ? std::string(escaped.data(), len) : std::string();
+}
+static std::string DoubleQuoteChar(const std::string& input, char quote)
+{
+	std::string result;
+	for (char c : input)
+		result.append(c == quote ? 2 : 1, c);
+	return result;
 }
 CString* MySqlConnection::Escape(CString& input)
 {
 	if (!this->connection)
 		return nullptr;
-	char escaped[1024];
-	unsigned long len = MysqlFn.escape_string(
-		this->connection,
-		escaped,
-		input.c_str(),
-		strlen(input.c_str())
-	);
-	CString* esc = new CString();
-	esc->assign(escaped, len);
-	return esc;
+	std::string escaped = MySqlEscape(this->connection, input.c_str());
+	return TempString(escaped.c_str(), escaped.size());
 }
+// MariaDB has no mysql_real_escape_string_quote
 CString* MySqlConnection::EscapeQuote(CString& input, unsigned char quote)
 {
 	if (!this->connection)
 		return nullptr;
-	char escaped[1024];
-	unsigned long len = MysqlFn.escape_string_quote(
-		this->connection,
-		escaped,
-		input.c_str(),
-		strlen(input.c_str()),
-		quote
-	);
-	CString* esc = new CString();
-	esc->assign(escaped, len);
-	return esc;
+	std::string escaped;
+	if (quote == '`')
+		escaped = DoubleQuoteChar(input.c_str(), '`');
+	// a quote that comes back doubled means the server runs with NO_BACKSLASH_ESCAPES
+	else if (quote == '"' && MySqlEscape(this->connection, "'") == "''")
+		escaped = DoubleQuoteChar(input.c_str(), '"');
+	else
+		escaped = MySqlEscape(this->connection, input.c_str());
+	return TempString(escaped.c_str(), escaped.size());
 }
 MySqlStoreResult* MySqlConnection::StoreResult(bool storeAllData)
 {
@@ -277,16 +272,14 @@ MySqlConnectionConfig::~MySqlConnectionConfig() {
 
 }
 CString* MySqlConnectionConfig::GetHost() {
-	CString* str = new CString();
-	str->assign(this->host.c_str(), this->host.length());
-	return str;
+	return TempString(this->host);
 }
 void MySqlConnectionConfig::SetHost(CString& v)
 {
 	this->host = v.c_str();
 }
 CString* MySqlConnectionConfig::GetUsername() {
-	CString* str = CreateString(this->username.c_str());
+	CString* str = TempString(this->username.c_str());
 	return str;
 }
 void MySqlConnectionConfig::SetUsername(CString& v)
@@ -294,7 +287,7 @@ void MySqlConnectionConfig::SetUsername(CString& v)
 	this->username = v.c_str();
 }
 CString* MySqlConnectionConfig::GetPassword() {
-	CString* str = CreateString(this->password.c_str());
+	CString* str = TempString(this->password.c_str());
 	return str;
 }
 void MySqlConnectionConfig::SetPassword(CString& v)
@@ -302,7 +295,7 @@ void MySqlConnectionConfig::SetPassword(CString& v)
 	this->password = v.c_str();
 }
 CString* MySqlConnectionConfig::GetDatabase() {
-	CString* str = CreateString(this->database.c_str());
+	CString* str = TempString(this->database.c_str());
 	return str;
 }
 void MySqlConnectionConfig::SetDatabase(CString& v)
@@ -417,6 +410,11 @@ MySqlRow::MySqlRow(MySqlStoreResult* result, MYSQL_ROW row)
 {
 	this->result = result;
 	this->row = row;
+	result->AddRef();
+}
+MySqlRow::~MySqlRow()
+{
+	result->Release();
 }
 CString* MySqlRow::GetString(CString& name)
 {
@@ -425,7 +423,7 @@ CString* MySqlRow::GetString(CString& name)
 }
 CString* MySqlRow::GetStringIdx(int index)
 {
-	CString* str = CreateString("");
+	CString* str = TempString("");
 	if (index >= 0 && row[index] != nullptr)
 		str->assign(row[index], strlen(row[index]));
 	return str;
@@ -449,7 +447,7 @@ unsigned int MySqlRow::GetUInt(CString& name)
 unsigned int MySqlRow::GetUIntIdx(int index)
 {
 	if (index >= 0 && row[index] != nullptr)
-		return static_cast<unsigned int>(std::stoul(row[0]));
+		return static_cast<unsigned int>(std::stoul(row[index]));
 	return 0;
 }
 double MySqlRow::GetDouble(CString& name)
@@ -477,7 +475,7 @@ bool MySqlRow::GetBoolIdx(int index)
 bool MySqlRow::IsNull(CString& name)
 {
 	int idx = this->result->GetFieldIndex(name.c_str());
-	return GetBoolIdx(idx);
+	return IsNullIdx(idx);
 }
 bool MySqlRow::IsNullIdx(int index)
 {

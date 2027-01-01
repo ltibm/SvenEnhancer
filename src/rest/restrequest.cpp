@@ -1,10 +1,13 @@
 #include <rest.h>
 RestRequest::RestRequest() {
-	Url = *CreateString("");
-    Method = *CreateString("GET");
+	Url.assign("", 0);
+    Method.assign("GET", 3);
 
 }
 RestRequest::~RestRequest(){
+    ReleaseASObject(data, "any");
+    Url.dtor();
+    Method.dtor();
 }
 bool RestRequest::IsAbsoluteUrl() {
 	std::string str(Url.c_str());
@@ -80,7 +83,7 @@ void RestRequest::AddJsonBody(void* obj, int typeId)
         return;
     JValue* jv = new JValue();
     jv->FillFromObject(obj, type);
-	this->Body = jv->ToString()->c_str();
+	this->Body = jv->json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     jv->Release();
 	this->Headers.Remove("Content-Type");
     this->Headers.Add("Content-Type", "application/json");
@@ -97,7 +100,7 @@ RestRequest* RestRequest::Factory()
 CString* RestRequest::GetQueryStringAS()
 {
     std::string qs = this->GetQueryString();
-    return CreateString(qs.c_str());
+    return TempString(qs.c_str());
 }
 std::string RestRequest::GetQueryString() const
 {

@@ -144,7 +144,7 @@ private:
 	void* basePtr;
 	asIScriptEngine* engine;
 	asITypeInfo* dateTimeType;
-	std::unordered_map<std::string, asIScriptFunction*> funcDefs;
+	const std::unordered_map<std::string, asIScriptFunction*>* funcDefs = nullptr;
 	asIScriptContext* initContext(std::string fnName);
 	asIScriptContext* initContext(asIScriptFunction* fn);
 };
@@ -199,6 +199,14 @@ int RegisterObject(const char* name, asIScriptEngine* engine, int flags)
 	return r;
 }
 static asITypeInfo* stringType = nullptr;
+// Releases a handle that the script engine passed to us.
+inline void ReleaseASObject(void* obj, const char* typeName)
+{
+	if (!obj)
+		return;
+	auto engine = GetASEngine();
+	engine->ReleaseScriptObject(obj, engine->GetTypeInfoByDecl(typeName));
+}
 inline CScriptAny2* CreateAny()
 {
 	auto engine = GetASEngine();
@@ -231,9 +239,7 @@ struct ASArgSetter<std::string>
 {
 	static void Set(asIScriptContext* ctx, const std::string& item)
 	{
-		CString* s = new CString();
-		s->assign(item.c_str(), item.length());
-		ctx->SetArgObject(0, s);
+		ctx->SetArgObject(0, TempString(item));
 	}
 };
 template<>
@@ -269,7 +275,6 @@ void* CreateASArray_FromVector(const std::vector<T>& vec)
 	static asITypeInfo* arrInfo = eng->GetTypeInfoByDecl(decl.c_str());
 	int typeId = arrInfo->GetTypeId();
 	auto arr = eng->CreateScriptObject(arrInfo);
-	eng->NotifyGarbageCollectorOfNewObject(arr, arrInfo);
 	auto ctx = eng->RequestContext();
 	auto method = arrInfo->GetMethodByName("insertLast");
 	for (auto& item : vec) {

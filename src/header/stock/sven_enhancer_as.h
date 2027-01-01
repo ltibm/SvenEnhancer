@@ -8,6 +8,7 @@
 #define EVENT_KEYVALUE 4
 #define EVENT_PLAYERQUERYCVAR 5
 #define EVENT_PLAYERQUERYCVAR2 6
+#define EVENT_CUSTOM 1000
 
 
 class JValue;
@@ -27,6 +28,24 @@ struct ServerCmdEntry {
 	int order = 0;
 };
 
+struct PlayerState {
+	CString ipAddress;
+	CString steamId;
+	time_t timeStamp;
+	PlayerState()
+	{
+		steamId = {};
+		ipAddress = {};
+		timeStamp = 0;
+	}
+	~PlayerState()
+	{
+		steamId.dtor();
+		ipAddress.dtor();
+		timeStamp = 0;
+	}
+};
+
 struct VoiceState {
 	int teamId = 0;
 	bool isMuted = false;
@@ -41,7 +60,44 @@ struct AdminState {
 extern std::unordered_map<std::string, AdminState> g_AdminMap;
 extern std::unordered_map<std::string, std::vector<ClientCmdEntry>> m_ClientCmds;
 extern std::unordered_map<std::string, std::vector<ServerCmdEntry>> m_ServerCmds;
-inline const char* GetSteamID(edict_t* ent)
+extern std::unordered_map<std::string, struct CustomEvent> m_CustomEventKeys;
+struct CustomEvent {
+	size_t id;
+	std::string signature;
+};
+
+inline size_t RegisterCustomEventKey(std::string key, std::string signature)
+{
+	auto fnd = m_CustomEventKeys.find(key);
+	if (fnd != m_CustomEventKeys.end())
+		return fnd->second.id;
+	size_t lkey = m_CustomEventKeys.size() + 1;
+	CustomEvent ev{ lkey, signature };
+	m_CustomEventKeys[key] = ev;
+	return lkey;
+}
+inline size_t GetCustomEventKey(std::string key)
+{
+	auto fnd = m_CustomEventKeys.find(key);
+	if (fnd != m_CustomEventKeys.end())
+		return fnd->second.id;
+	return 0;
+}
+inline CustomEvent* GetCustomEventData(std::string key)
+{
+	auto fnd = m_CustomEventKeys.find(key);
+	if (fnd != m_CustomEventKeys.end())
+		return &fnd->second;
+	return nullptr;
+}
+inline unsigned long long MakeCustomEventKey(std::string key)
+{
+	auto l = GetCustomEventKey(key);
+	if (l == -1)
+		return 0;
+	return MAKE_EVENTKEY(EVENT_CUSTOM, l);
+}
+static const char* GetSteamID(edict_t* ent)
 {
 	if (!ent || ent->free)
 		return nullptr;
@@ -121,13 +177,18 @@ public:
 	CString* SqliteEscape(CString& input);
 	VoiceState* GetVoiceState(int index);
 	VoiceState* GetVoiceStateE(edict_t* edict);
+	PlayerState* GetPlayerState(int index);
+	PlayerState* GetPlayerStateE(edict_t* edict);
+	PlayerState* GetPlayerStateP(void* edict);
 	VoiceState g_VoiceState[33];
+	PlayerState g_PlayerState[33];
 	bool voice_AdminOnly = false;
 	bool voice_Disabled = false;
 	int voice_MinLevel = 0;
+	std::thread::id gameThreadId;
 	inline void QueryClientCvarValueI(int index, CString& cvarName)
 	{
-		
+
 		edict_t* edict = INDEXENT(index);
 		QueryClientCvarValue(edict, cvarName);
 	}
@@ -242,6 +303,7 @@ public:
 	void* GetDataByEdict(edict_t* edict);
 	void* GetDataByEntity(void* entity);
 	void* GetData(int index);
+
 };
 
 extern SvenEnhancerEnt g_SEEnt;

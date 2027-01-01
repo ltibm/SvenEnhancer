@@ -1,6 +1,9 @@
 #pragma once
+#include <svenenhancer.h>
 #include <mysql.h>
 #include <xxhash.h>
+#include <memory>
+#include <mysql_params.h>
 
 #ifdef WIN32
 extern HMODULE mysqlHandle;
@@ -28,12 +31,19 @@ struct Mysql
     decltype(&mysql_num_rows) num_rows;
     decltype(&mysql_num_fields) num_fields;
     decltype(&mysql_real_escape_string) escape_string;
-    decltype(&mysql_real_escape_string_quote) escape_string_quote;
     decltype(&mysql_ping) ping;
     decltype(&mysql_use_result) use_result;
+    decltype(&mysql_thread_end) thread_end;
 
 };
-static Mysql MysqlFn;
+// one table for all source files
+inline Mysql MysqlFn;
+std::string MySqlEscape(MYSQL* connection, const std::string& input);
+void MySqlAsync_Frame();
+void MySqlAsync_ForgetModule(asIScriptModule* module);
+void StopMySqlWorker();
+struct MySqlLink;
+class MySqlConnectionConfig;
 class MySqlStoreResult;
 class MySqlRow;
 
@@ -56,6 +66,7 @@ private:
 class MySqlRow : public CASBaseGCObject {
 public:
     MySqlRow(MySqlStoreResult* result, MYSQL_ROW row);
+    ~MySqlRow();
     CString* GetString(CString& name);
     CString* GetStringIdx(int index);
     bool IsNull(CString& name);
@@ -87,12 +98,20 @@ public:
     int AffectedRows();
     CString* GetError();
     MySqlStoreResult* StoreResult(bool storeAllData);
-    MySqlConnectionConfig* config = nullptr;
+    // own copy: the script's config object may be gone when Open() is called
+    std::unique_ptr<MySqlConnectionConfig> config;
     CString* Escape(CString& input);
     CString* EscapeQuote(CString& input, unsigned char quote);
     MYSQL* connection = nullptr;
+    bool QueryParams(CString& query, CScriptDictionary* parameters);
+    CScriptArray* Execute(CString& query, CScriptDictionary* parameters);
+    bool ExecuteAsync(CString& query, asIScriptFunction* callback, void* userData);
+    bool ExecuteAsyncParams(CString& query, CScriptDictionary* parameters, asIScriptFunction* callback, void* userData);
 private:
+    void StartAsync();
     bool _isopened = false;
+    std::string lastError;
+    std::shared_ptr<MySqlLink> link;
 };
 
 

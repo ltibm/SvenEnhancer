@@ -6,6 +6,7 @@
 #include <message.h>
 #include <gameevents.h>
 #include <tvalue.h>
+#include <websocketclient.h>
 
 CASDocumentation* asDoc = nullptr;
 SvenEnhancerAs* g_SE = nullptr;
@@ -38,27 +39,49 @@ inline void* GetEntityData(void* edict)
 {
 	return g_SEEnt.GetDataByEntity(edict);
 }
+inline CString* GetPlayerIpAddress(void* player)
+{
+	auto state = g_SE->GetPlayerStateP(player);
+	if (!state)
+	{
+		return TempString("");
+	}
+	return &state->ipAddress;
+}
+inline asINT64 GetPlayerTimestamp(void* player)
+{
+	auto state = g_SE->GetPlayerStateP(player);
+	if (!state)
+	{
+		return 0;
+	}
+	return state->timeStamp;
+}
+inline CString* GetPlayerSteamId(void* player)
+{
+	auto state = g_SE->GetPlayerStateP(player);
+	if (!state)
+	{
+		return TempString("");
+	}
+	return &state->steamId;
+}	
 inline void SE_Sprintf_Generic(asIScriptGeneric* gen)
 {
 	CString* _format = static_cast<CString*>(gen->GetArgAddress(0));
-	CString* result = new CString();
 	std::string format = _format->c_str();
-	std::string finalResult = AsGenericFormat(gen, format, 1);
-	result->assign(finalResult.c_str(), finalResult.size());
-	gen->SetReturnObject(result);
+	ScopedString result(AsGenericFormat(gen, format, 1));
+	gen->SetReturnObject(result.get());
 }
 inline void SE_Printf_Generic(asIScriptGeneric* gen)
 {
-
 	CString* _format = static_cast<CString*>(gen->GetArgAddress(0));
 	if (_format && !_format->empty())
 	{
-		CString* result = new CString();
 		std::string format = _format->c_str();
-		std::string finalResult = AsGenericFormat(gen, format, 1);
-		result->assign(finalResult.c_str(), finalResult.size());
-		gen->SetReturnObject(result);
-		SERVER_PRINT(result->c_str());
+		ScopedString result(AsGenericFormat(gen, format, 1));
+		gen->SetReturnObject(result.get());
+		SERVER_PRINT(result.get()->c_str());
 	}
 }
 inline void SE_Executef_Generic(asIScriptGeneric* gen)
@@ -67,11 +90,9 @@ inline void SE_Executef_Generic(asIScriptGeneric* gen)
 	CString* _format = static_cast<CString*>(gen->GetArgAddress(0));
 	if (_format && !_format->empty())
 	{
-		CString* result = new CString();
 		std::string format = _format->c_str();
 		std::string finalResult = AsGenericFormat(gen, format, 1);
-		result->assign(finalResult.c_str(), finalResult.size());
-		SERVER_COMMAND((char*)result->c_str());
+		SERVER_COMMAND((char*)finalResult.c_str());
 	}
 }
 static asINT64 Dict_GetLong(void* dict, CString& key)
@@ -193,7 +214,7 @@ static void* Dict_GetString(void* dict, CString& key)
 	CDictHelper helper(dict);
 	CScriptDictValue* v = helper.getByName(key);
 	if (!v)
-		return CreateString("");
+		return TempString("");
 	int typeId = v->GetTypeId();
 	if (typeId == AS_TYPEID_STRING)
 	{
@@ -244,8 +265,57 @@ static void* Dict_GetString(void* dict, CString& key)
 	{
 		out = (*(bool*)v->GetAddressOfValue()) ? "true" : "false";
 	}
-	return CreateString(out.c_str());
+	return TempString(out.c_str());
 }
+
+#if _DEBUG
+typedef bool (AS_CALL* TestGetItemInfo)(void* pThis, void *pNext, void* pData);
+TestGetItemInfo oTGI = nullptr;
+static bool htgiHk = false;
+bool AS_CALL hookTGI(void* pThis, void* pNext, void* pData) {
+
+	if (oTGI)
+	{
+		bool res = oTGI(pThis, pNext, pData);
+		*(int*)((char*)pData + 0x0) = 2;
+		*(int*)((char*)pData + 0x4) = 1;
+		*(int*)((char*)pData + 0xC) = 350;
+		return res;
+
+	}
+	return false;
+
+}
+static void TestMethod(void* pThis, int idx)
+{
+	if (htgiHk)
+		return;
+	if (pThis)
+	{
+		htgiHk = true;
+		void** vtable = *(void***)pThis;
+		for (size_t i = idx; i <= idx ; i++)
+		{
+			oTGI = (TestGetItemInfo)vtable[i];
+			unsigned long oldProt;
+			if (SetMemoryWritable(&vtable[i], sizeof(void*), true, oldProt)) {
+				vtable[i] = (void*)(uintptr_t)hookTGI;
+				SetMemoryWritable(&vtable[i], sizeof(void*), false, oldProt);
+			}
+		}
+
+		return;
+	}
+}
+static void TestRegs(CASDocumentation* pASDoc, asIScriptEngine* engine)
+{
+	engine->RegisterObjectMethod(
+		"CBasePlayerItem", "void Test(int idx)", asFUNCTION(TestMethod), asCALL_CDECL_OBJFIRST
+	);
+}
+#endif
+
+
 
 void AngelScript_Expand()
 {
@@ -282,6 +352,9 @@ void AngelScript_Expand()
 		}
 
 		InitializeGlobalTypes(engine);
+#if _DEBUG
+		TestRegs(pASDoc, engine);
+#endif
 		//RegsiterObject<SvenEnhancerAs>("Sven
 		// Enhancer", engine, asOBJ_REF | asOBJ_NOCOUNT);
 		//RegsiterObject<SvenEnhancerEnt>("SvenEnhancerEntity", engine);
@@ -302,6 +375,7 @@ void AngelScript_Expand()
 
 		//Register RestClient
 		RestClient::RegisterAngelScript(pASDoc, engine);
+		WebSocketClient::RegisterAngelScript(pASDoc, engine);
 		RegisterCallBackItem(pASDoc, engine);
 		RegisterCallbackMethods(pASDoc, engine);
 
@@ -440,7 +514,7 @@ void AngelScript_Expand()
 
 		engine->RegisterObjectMethod(
 			"SvenEnhancerFile",
-			"array<string>& GetFiles(string&in path, bool includeDirectory = false, string&in filter = \"\", bool recursive = false)",
+			"array<string>@ GetFiles(string&in path, bool includeDirectory = false, string&in filter = \"\", bool recursive = false)",
 			asMETHOD(SvenEnhancerFile, GetFiles),
 			asCALL_THISCALL
 		);
@@ -529,6 +603,29 @@ void AngelScript_Expand()
 			asFunctionPtr(GetEntityData),
 			asCALL_CDECL_OBJFIRST
 		);
+
+
+		engine->RegisterObjectMethod(
+			"CBasePlayer",
+			"string& IpAddress()",
+			asFunctionPtr(GetPlayerIpAddress),
+			asCALL_CDECL_OBJFIRST
+		);
+
+		engine->RegisterObjectMethod(
+			"CBasePlayer",
+			"time_t Timestamp()",
+			asFunctionPtr(GetPlayerTimestamp),
+			asCALL_CDECL_OBJFIRST
+		);
+
+		engine->RegisterObjectMethod(
+			"CBasePlayer",
+			"string& SteamId()",
+			asFunctionPtr(GetPlayerSteamId),
+			asCALL_CDECL_OBJFIRST
+		);
+
 		engine->RegisterObjectMethod(
 			"CBaseMonster",
 			"dictionary@+ GetData()",
@@ -645,6 +742,17 @@ void AngelScript_Expand()
 		engine->RegisterObjectMethod("SvenEnhancer", "SEVoiceState@ GetVoiceState(int index) const", asMETHOD(SvenEnhancerAs, GetVoiceState), asCALL_THISCALL);
 		engine->RegisterObjectMethod("SvenEnhancer", "SEVoiceState@ GetVoiceState(edict_t@ edict) const", asMETHOD(SvenEnhancerAs, GetVoiceStateE), asCALL_THISCALL);
 
+		engine->RegisterObjectType("SEPlayerState", 0, asOBJ_REF | asOBJ_NOCOUNT);
+		engine->RegisterObjectProperty("SEPlayerState", "const string IPAddress", asOFFSET(PlayerState, ipAddress));
+		engine->RegisterObjectProperty("SEPlayerState", "const string SteamId", asOFFSET(PlayerState, steamId));
+		engine->RegisterObjectProperty("SEPlayerState", "const int timeStamp", asOFFSET(PlayerState, timeStamp));
+		engine->RegisterObjectMethod("SvenEnhancer", "SEPlayerState@ GetPlayerState(int index) const", asMETHOD(SvenEnhancerAs, GetPlayerState), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancer", "SEPlayerState@ GetPlayerState(edict_t@ edict) const", asMETHOD(SvenEnhancerAs, GetPlayerStateE), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancer", "SEPlayerState@ GetPlayerState(CBasePlayer@ player) const", asMETHOD(SvenEnhancerAs, GetPlayerStateP), asCALL_THISCALL);
+
+
+
+		RegisterGHooksAS(pASDoc, engine);
 		});
 }
 
@@ -737,6 +845,7 @@ void Angelscript_ServerActivate(edict_t* pEdictList, int edictCount, int clientM
 
 void Angelscript_OnModuleDiscard(asIScriptModule* module)
 {
+	WebSocketClient::OnModuleDiscard(module);
 	g_SE->PluginExitIntl(module);
 }
 void AngelScript_Cleanup() {

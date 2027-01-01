@@ -1,11 +1,11 @@
 #pragma once
 
-#define SE_VERSION_FLOAT 1.12f
-#define SE_VERSION "1.12"
-#define SE_DATE "05.05.2026"
+#define SE_VERSION_FLOAT 1.26f
+#define SE_VERSION "1.26"
+#define SE_DATE "01.01.2027"
 #define SE_PRINT(msg) \
     g_engfuncs.pfnServerPrint("[Sven Enhancer] " msg "\r\n")
-
+#define MAX_CLIENTS			32
 extern int AS_TYPEID_STRING;
 extern int AS_TYPEID_STRING_T;
 extern int AS_TYPEID_ARRAY;

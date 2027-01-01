@@ -147,8 +147,7 @@ public:
 
     CString* GetArgString(int index, bool clean) {
         std::string _str;
-        CString* str = new CString();
-        if (params.size() > index && params[index].str)
+        if (params.size() > index && params[index].type == Param::String && params[index].str)
             _str.assign(params[index].str, strlen(params[index].str));
         if (clean && !_str.empty())
         {
@@ -157,12 +156,11 @@ public:
             if (!_str.empty() && _str.back() == '\n')
                 _str.pop_back();
         }
-        str->assign(_str.c_str(), _str.size());
-        return str;
+        return TempString(_str);
     }
 	void* SplitArgString(int index, bool clean) {
         std::string _str;
-        if (params.size() > index && params[index].str)
+        if (params.size() > index && params[index].type == Param::String && params[index].str)
             _str.assign(params[index].str, strlen(params[index].str));
         if (clean && !_str.empty())
         {
@@ -225,6 +223,7 @@ public:
 	}
 };
 extern MessageContext* msgContext;
+extern int lastMsgId;
 void Hook_MessageBegin(int msg_dest, int msg_type, const float* pOrigin, edict_t* ed);
 void Hook_Messageend();
 void Hook_WriteByte(int iValue);

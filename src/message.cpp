@@ -1,6 +1,7 @@
 #include <svenenhancer.h>
 #include "message.h"
 MessageContext* msgContext = NULL;
+int lastMsgId = 0;
 bool msgBlocked = false;
 #define CHECK_BLOCKED() \
     do { \
@@ -10,6 +11,7 @@ bool msgBlocked = false;
 #define HOOKED() (msgContext && msgContext->hooked)
 void Hook_MessageBegin(int msg_dest, int msg_type, const float* pOrigin, edict_t* ed)
 {
+	lastMsgId = msg_type;
 	CHECK_BLOCKED();
 	auto key = MAKE_EVENTKEY(EVENT_MESSAGE, msg_type);
 	auto event = g_SEEvent.g_gameEvents.find(key);
@@ -41,13 +43,12 @@ void Hook_Messageend()
 	{
 		if (msgContext->hooked)
 		{
-
 			CallbackItem* item = new CallbackItem();
 			auto key = MAKE_EVENTKEY(EVENT_MESSAGE, msgContext->msgType);
 			g_SEEvent.TriggerGameEvent(key, item);
 			if (msgContext->blocked)
 			{
-				delete item;
+				item->Release();
 				item = nullptr;
 				RETURN_META(MRES_SUPERCEDE);
 			}
@@ -89,7 +90,7 @@ void Hook_Messageend()
 				}
 			}
 			MESSAGE_END();
-			delete item;
+			item->Release();
 
 		}
 		delete msgContext;

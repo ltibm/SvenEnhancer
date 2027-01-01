@@ -2,6 +2,7 @@
 #include <sqlite3.h>
 #include <xxhash.h>
 #include <thread>
+#include <atomic>
 #ifndef WIN32
 #include <filesystem>
 #endif
@@ -12,6 +13,8 @@ extern HMODULE sqliteHandle;
 extern void* sqliteHandle;
 #endif
 void RegisterSqlite();
+void StartSqliteWorker();
+void StopSqliteWorker();
 void RegisterSqliteAngelScript(asIScriptEngine* engine);
 
 struct Sqlite3
@@ -70,7 +73,7 @@ inline std::mutex g_SqliteResponseMutex;
 inline std::mutex g_SqliteConnectionMutex;
 
 inline Sqlite3 Sqlite3Fn;
-inline bool sqliteKeepRun = true;
+inline std::atomic<bool> sqliteKeepRun{ true };
 
 struct SqliteCell {
 	int type;
@@ -87,15 +90,16 @@ struct SqliteCell {
 };
 class SqliteRow;
 struct SqliteRequestItem {
-	sqlite3* db;
-	SEFunction* callback;
+	sqlite3* db = nullptr;
+	SEFunction* callback = nullptr;
 	std::vector<SqliteCell> params;
 	std::string query;
 	std::string paramkey;
 	std::string paramvalue;
-	void* userData;
-	bool isCompleted;
-	bool isKeyStore;
+	void* userData = nullptr;
+	bool isCompleted = false;
+	// ordinary queries never set this, garbage here sends them down the KeyValueStore path
+	bool isKeyStore = false;
 	int keyStoreType = 0; //0: Get, 1: Update, 2: Delete, 3: Exists
 	SqliteRequestItem() {
 
@@ -106,11 +110,12 @@ struct SqliteResultItem {
 	sqlite3* db;
 	void* userData;
 	std::vector<SqliteRow> results;
-	bool isKeyStore;
+	bool isKeyStore = false;
+	bool failed = false; // not run, only the handles have to be released
 	std::string paramkey;
 	std::string paramvalue;
 	size_t paramcount = 0;
-	bool paramExists;
+	bool paramExists = false;
 	int keyStoreType = 0; //0: Get, 1: Update, 2: Delete, 3: Exists
 
 	SqliteResultItem() {
@@ -144,8 +149,8 @@ public:
 	CString* GetColumnName(size_t index)
 	{
 		if (index >= columns.size())
-			return CreateString("");
-		return CreateString(columns[index].c_str());
+			return TempString("");
+		return TempString(columns[index].c_str());
 	}
 	size_t ColumnsCount()
 	{
@@ -214,18 +219,18 @@ public:
 	{
 		auto column = GetColumnByIndex(index);
 		if (column.empty())
-			return CreateString("");
+			return TempString("");
 		auto it = cells.find(column.c_str());
 		if (it != cells.end())
-			return CreateString(it->second.sVal.c_str());
-		return CreateString("");
+			return TempString(it->second.sVal.c_str());
+		return TempString("");
 	}
 	CString* GetString(CString& column)
 	{
 		auto it = cells.find(column.c_str());
 		if (it != cells.end())
-			return CreateString(it->second.sVal.c_str());
-		return CreateString("");
+			return TempString(it->second.sVal.c_str());
+		return TempString("");
 	}
 	void ReadAllColumns(sqlite3_stmt* stmt) {
 		int colCount = Sqlite3Fn._sqlite3_column_count(stmt);
@@ -279,11 +284,11 @@ struct KeyValueStoreResult
 	int count;
 	CString* GetKey()
 	{
-		return CreateString(key.c_str());
+		return TempString(key.c_str());
 	};
 	CString* GetValue()
 	{
-		return CreateString(value.c_str());
+		return TempString(value.c_str());
 	};
 	bool GetExists()
 	{
@@ -299,19 +304,24 @@ public:
 	static void CallbackFrame()
 	{
 
-		if(g_SqliteResultQueues.empty())
-			return;
-		auto engine = GetASEngine();
-		auto ctx = engine->RequestContext();
-		while (!g_SqliteResultQueues.empty())
+		asIScriptEngine* engine = nullptr;
+		asIScriptContext* ctx = nullptr;
+		while (true)
 		{
 			SqliteResultItem responseData;
 			{
 				std::lock_guard<std::mutex> lock(g_SqliteResponseMutex);
-				responseData = g_SqliteResultQueues.front();
+				if (g_SqliteResultQueues.empty())
+					break;
+				responseData = std::move(g_SqliteResultQueues.front());
 				g_SqliteResultQueues.pop();
 			}
-			if (responseData.callback && IsConnectionValid(responseData.db))
+			if (!ctx)
+			{
+				engine = GetASEngine();
+				ctx = engine->RequestContext();
+			}
+			if (!responseData.failed && responseData.callback && responseData.callback->GetFunction() && IsConnectionValid(responseData.db))
 			{
 				if (responseData.isKeyStore)
 				{
@@ -340,12 +350,26 @@ public:
 					ctx->Execute();
 					ctx->Unprepare();
 					responseData.callback->EndCall();
+					// the callback received a copy of the array
+					ReleaseASObject(results, "array<SQLiteRow@>");
 				}
 
 			}
+			ReleaseHandles(responseData.callback, responseData.userData);
 		}
-		engine->ReturnContext(ctx);
+		if (ctx)
+			engine->ReturnContext(ctx);
 
+	}
+	// releases the callback and userdata handles of one request
+	static void ReleaseHandles(SEFunction* callback, void* userData)
+	{
+		if (callback)
+		{
+			callback->Release();
+			delete callback;
+		}
+		ReleaseASObject(userData, "any");
 	}
 	static bool IsConnectionValid(sqlite3* db)
 	{
@@ -385,7 +409,7 @@ public:
 	}
 	inline CString* GetFile()
 	{
-		return CreateString(fileName.c_str());
+		return TempString(fileName.c_str());
 	}
 
 	inline bool Open()
@@ -432,8 +456,7 @@ public:
 	}
 	CString* ErrorMsg()
 	{
-		CString* str = new CString();
-		str->assign("", 0);
+		CString* str = TempString("");
 		if (db)
 		{
 			const char* err = Sqlite3Fn._sqlite3_errmsg(db);
@@ -452,12 +475,18 @@ public:
 	//Async
 	bool ExecuteResultAsyncWithParams(CString& query, CScriptDictionary* parameters, asIScriptFunction* callback, void* userdata)
 	{
+		SEFunction* function = SEFunction::CreateFromFn(callback);
+		std::vector<SqliteCell> cells = DictToCell(parameters);
+		ReleaseASObject(parameters, "dictionary");
 		if (!this->IsOpened() || query.empty())
+		{
+			ReleaseHandles(function, userdata);
 			return false;
+		}
 		SqliteRequestItem item;
 		item.query = query.c_str();
-		item.callback = SEFunction::CreateFromFn(callback);
-		item.params = DictToCell(parameters);
+		item.callback = function;
+		item.params = std::move(cells);
 		item.userData = userdata;
 		item.db = db;
 		std::lock_guard<std::mutex> lock(g_SqliteRequestMutex);
@@ -484,7 +513,6 @@ public:
 		static asITypeInfo* arrInfoRow = eng->GetTypeInfoByDecl("array<SQLiteRow@>");
 		int typeId = arrInfoRow->GetTypeId();
 		auto arr = eng->CreateScriptObject(arrInfoRow);
-		eng->NotifyGarbageCollectorOfNewObject(arr, arrInfoRow);
 		auto method = arrInfoRow->GetMethodByName("insertLast");
 		if (!method)
 		{
@@ -499,9 +527,11 @@ public:
 			SqliteRow* _row = new SqliteRow(row);
 			ctx->Prepare(method);
 			ctx->SetObject(arr);
-			ctx->SetArgObject(0, &_row);
+			// insertLast takes a reference, set it the same way Execute() does
+			ctx->SetArgAddress(0, &_row);
 			ctx->Execute();
 			ctx->Unprepare();
+			_row->Release(); // the array holds its own reference
 		}
 		eng->ReturnContext(ctx);
 		return (CScriptArray*)arr;
@@ -514,10 +544,10 @@ public:
 		static asITypeInfo* arrInfoRow = eng->GetTypeInfoByDecl("array<SQLiteRow@>");
 		int typeId = arrInfoRow->GetTypeId();
 		auto arr = eng->CreateScriptObject(arrInfoRow);
-		eng->NotifyGarbageCollectorOfNewObject(arr, arrInfoRow);
 		auto method = arrInfoRow->GetMethodByName("insertLast");
 		if (!method || !IsOpened() || !Sqlite3Fn.loaded)
 		{
+			ReleaseASObject(parameters, "dictionary");
 			return (CScriptArray*)arr;
 		}
 		sqlite3_stmt* stmt;
@@ -527,18 +557,43 @@ public:
 			auto ctx = eng->RequestContext();
 
 			while (Sqlite3Fn._sqlite3_step(stmt) == SQLITE_ROW) {
-				SqliteRow* row = SqliteRow::Factory();
+				SqliteRow* row = new SqliteRow();
 				row->ReadAllColumns(stmt);
 				ctx->Prepare(method);
 				ctx->SetObject(arr);
 				ctx->SetArgAddress(0, &row);
 				ctx->Execute();
 				ctx->Unprepare();
+				row->Release(); // the array holds its own reference
 			}
 			eng->ReturnContext(ctx);
 			Sqlite3Fn._sqlite3_finalize(stmt);
 		}
+		ReleaseASObject(parameters, "dictionary");
 		return (CScriptArray*)arr;
+	}
+	// The statement parameter a dictionary key stands for, 0 if there is none. "name" is @name,
+	// "2" is ?2, or else the second ? of the query. name arrives with the @ in front.
+	static int ParameterIndex(sqlite3_stmt* stmt, const std::string& name)
+	{
+		int index = Sqlite3Fn._sqlite3_bind_parameter_index(stmt, name.c_str());
+		if (index > 0)
+			return index;
+		const std::string key = name.substr(1);
+		if (key.empty() || key.size() > 4 || key.find_first_not_of("0123456789") != std::string::npos)
+			return 0;
+		index = Sqlite3Fn._sqlite3_bind_parameter_index(stmt, ("?" + key).c_str());
+		if (index > 0)
+			return index;
+		int wanted = std::stoi(key);
+		const int count = Sqlite3Fn._sqlite3_bind_parameter_count(stmt);
+		for (int i = 1; i <= count && wanted > 0; i++)
+		{
+			// a plain ? has no name
+			if (!Sqlite3Fn._sqlite3_bind_parameter_name(stmt, i) && --wanted == 0)
+				return i;
+		}
+		return 0;
 	}
 	static void FillParametersFromVec(sqlite3_stmt* stmt, std::vector<SqliteCell> parameters)
 	{
@@ -548,7 +603,7 @@ public:
 		{
 			if (item.paramName.empty())
 				continue;
-			auto pindex = Sqlite3Fn._sqlite3_bind_parameter_index(stmt, item.paramName.c_str());
+			auto pindex = ParameterIndex(stmt, item.paramName);
 			if (pindex > 0)
 			{
 				auto typeId = item.type;
@@ -579,18 +634,18 @@ public:
 	{
 		if (!parameters)
 			return;
-		CDictHelper* helpers = new CDictHelper(parameters);
-		auto keys = helpers->getKeysV2();
+		CDictHelper helpers(parameters);
+		auto keys = helpers.getKeysV2();
 		for (auto& k : keys)
 		{
-			auto dictValue = helpers->getByName(k);
+			auto dictValue = helpers.getByName(k);
 			if (dictValue)
 			{
 				auto typeId = dictValue->GetTypeId();
 				if (isPrimviteType(typeId))
 				{
 					std::string _paramName = "@" + k;
-					auto pindex = Sqlite3Fn._sqlite3_bind_parameter_index(stmt, _paramName.c_str());
+					auto pindex = ParameterIndex(stmt, _paramName);
 					if (pindex > 0)
 					{
 						if (typeId == asTYPEID_FLOAT || typeId == asTYPEID_DOUBLE)
@@ -612,8 +667,8 @@ public:
 						}
 						else if (typeId == AS_TYPEID_DATETIME)
 						{
-							auto* dateHelper = new CDateTimeHelper(dictValue->m_valueObj);
-							sqlite3_int64 safeTime = static_cast<sqlite3_int64>(dateHelper->ToUnix());
+							CDateTimeHelper dateHelper(dictValue->m_valueObj);
+							sqlite3_int64 safeTime = static_cast<sqlite3_int64>(dateHelper.ToUnix());
 							Sqlite3Fn._sqlite3_bind_int64(stmt, pindex, safeTime);
 						}
 					}
@@ -626,11 +681,11 @@ public:
 		std::vector<SqliteCell> params;
 		if (!parameters)
 			return params;
-		CDictHelper* helpers = new CDictHelper(parameters);
-		auto keys = helpers->getKeysV2();
+		CDictHelper helpers(parameters);
+		auto keys = helpers.getKeysV2();
 		for (auto& k : keys)
 		{
-			auto dictValue = helpers->getByName(k);
+			auto dictValue = helpers.getByName(k);
 			if (dictValue)
 			{
 				auto typeId = dictValue->GetTypeId();
@@ -659,8 +714,8 @@ public:
 					}
 					else if (typeId == AS_TYPEID_DATETIME)
 					{
-						auto* dateHelper = new CDateTimeHelper(dictValue->m_valueObj);
-						sqlite3_int64 safeTime = static_cast<sqlite3_int64>(dateHelper->ToUnix());
+						CDateTimeHelper dateHelper(dictValue->m_valueObj);
+						sqlite3_int64 safeTime = static_cast<sqlite3_int64>(dateHelper.ToUnix());
 						cell.data.iVal = safeTime;
 					}
 					else {
@@ -734,11 +789,15 @@ public:
 	}
 	bool ExecuteResultAsync(std::string query, asIScriptFunction* callback, void* userdata, std::string _k, std::string _v, int type)
 	{
+		SEFunction* function = SEFunction::CreateFromFn(callback);
 		if (!this->IsOpened())
+		{
+			SqliteConnection::ReleaseHandles(function, userdata);
 			return false;
+		}
 		SqliteRequestItem item;
 		item.query = query.c_str();
-		item.callback = SEFunction::CreateFromFn(callback);
+		item.callback = function;
 		item.userData = userdata;
 		item.db = db;
 		item.isKeyStore = true;
@@ -817,9 +876,9 @@ public:
 	inline CString* Get(CString& key)
 	{
 		if (!IsOpened())
-			return CreateString("");
+			return TempString("");
 		bool exists = false;
-		return CreateString(PrepareGet(db, key.c_str(), exists).c_str());
+		return TempString(PrepareGet(db, key.c_str(), exists).c_str());
 	}
 	inline static std::string PrepareGet(sqlite3* db, std::string key, bool &exists)
 	{
@@ -879,8 +938,7 @@ public:
 	}
 	CString* ErrorMsg()
 	{
-		CString* str = new CString();
-		str->assign("", 0);
+		CString* str = TempString("");
 		if (db)
 		{
 			const char* err = Sqlite3Fn._sqlite3_errmsg(db);
@@ -939,11 +997,11 @@ public:
 
 inline void SQLite_CheckAndCloseConnections()
 {
+	std::lock_guard<std::mutex> lock(g_SqliteConnectionMutex);
 	std::erase_if(g_SqliteConnections, [](const SqliteConnectionItem& connection)
 		{
 			if (connection.markAsClosed ||!connection.db)
 			{
-				std::lock_guard<std::mutex> lock(g_SqliteConnectionMutex);
 				if(connection.db)
 					Sqlite3Fn._sqlite3_close_v2(connection.db);
 				return true;
@@ -953,18 +1011,23 @@ inline void SQLite_CheckAndCloseConnections()
 }
 inline void SqliteWorker()
 {
-	while (sqliteKeepRun)
+	// one more pass after the stop request, so that queued queries are not lost
+	bool running = true;
+	while (running)
 	{
+		running = sqliteKeepRun;
 		{
-			while (!g_SqliteRequestQueues.empty())
+			while (true)
 			{
 				SqliteRequestItem request;
 				{
 					std::lock_guard<std::mutex> lock(g_SqliteRequestMutex);
-					request = g_SqliteRequestQueues.front();
+					if (g_SqliteRequestQueues.empty())
+						break;
+					request = std::move(g_SqliteRequestQueues.front());
 					g_SqliteRequestQueues.pop();
 				}
-				sqlite3_stmt* stmt;
+				sqlite3_stmt* stmt = nullptr;
 				if (Sqlite3Fn._sqlite3_prepare_v2(request.db, request.query.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
 
 					SqliteResultItem result;
@@ -975,6 +1038,9 @@ inline void SqliteWorker()
 					result.paramkey = request.paramkey;
 					if (request.isKeyStore)
 					{
+						// drop the statement prepared above, each case prepares its own
+						Sqlite3Fn._sqlite3_finalize(stmt);
+						stmt = nullptr;
 						if (request.keyStoreType == -1) //direct execute
 						{
 							Sqlite3Fn._sqlite3_prepare_v2(request.db, request.query.c_str(), -1, & stmt, nullptr);
@@ -1008,22 +1074,35 @@ inline void SqliteWorker()
 						if (request.params.size() > 0)
 							SqliteConnection::FillParametersFromVec(stmt, request.params);
 						while (Sqlite3Fn._sqlite3_step(stmt) == SQLITE_ROW) {
-							SqliteRow* row = SqliteRow::Factory();
-							row->ReadAllColumns(stmt);
-							result.results.push_back(*row);
+							// plain data only: script objects are created on the game thread
+							SqliteRow row;
+							row.ReadAllColumns(stmt);
+							result.results.push_back(row);
 						}
 						Sqlite3Fn._sqlite3_finalize(stmt);
 					}
 
 					{
 						std::lock_guard<std::mutex> lock(g_SqliteResponseMutex);
-						g_SqliteResultQueues.push(result);
+						g_SqliteResultQueues.push(std::move(result));
 					}
+				}
+				else
+				{
+					// report back so the game thread can release the handles
+					SqliteResultItem result;
+					result.db = request.db;
+					result.callback = request.callback;
+					result.userData = request.userData;
+					result.failed = true;
+					std::lock_guard<std::mutex> lock(g_SqliteResponseMutex);
+					g_SqliteResultQueues.push(std::move(result));
 				}
 			}
 
 		}
 		SQLite_CheckAndCloseConnections();
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		if (running)
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	}
 };

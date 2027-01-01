@@ -14,16 +14,47 @@ const void* CScriptDictValue::GetAddressOfValue() const
 	return reinterpret_cast<const void*>(&m_valueObj);
 }
 
+namespace
+{
+	// Looked up once per engine: helpers are created for every dictionary that is read or written.
+	struct DictApi
+	{
+		asIScriptEngine* engine = nullptr;
+		int stringTypeId = 0;
+		asITypeInfo* type = nullptr;
+		asIScriptFunction* opIndex = nullptr;
+		asIScriptFunction* getKeys = nullptr;
+		asIScriptFunction* exists = nullptr;
+		asIScriptFunction* set = nullptr;
+	};
+	const DictApi& GetDictApi(asIScriptEngine* engine)
+	{
+		static DictApi api;
+		if (api.engine != engine)
+		{
+			api.engine = engine;
+			api.stringTypeId = engine->GetTypeIdByDecl("string");
+			api.type = engine->GetTypeInfoByDecl("dictionary");
+			api.opIndex = api.type->GetMethodByDecl("dictionaryValue &opIndex(const string &in)");
+			api.getKeys = api.type->GetMethodByName("getKeys");
+			api.exists = api.type->GetMethodByName("exists");
+			api.set = api.type->GetMethodByDecl("void set(const string&in, const ?&in)");
+		}
+		return api;
+	}
+}
+
 CDictHelper::CDictHelper(void* base)
 {
 	basePtr = base;
 	engine = GetASEngine();
-	stringTypeId = engine->GetTypeIdByDecl("string");
-	dictType = engine->GetTypeInfoByDecl("dictionary");
-	fnOpIndex = dictType->GetMethodByDecl("dictionaryValue &opIndex(const string &in)");
-	fnGetKeys = dictType->GetMethodByName("getKeys");
-	fnExists = dictType->GetMethodByName("exists");
-	fnSet = dictType->GetMethodByDecl("void set(const string&in, const ?&in)");
+	const DictApi& api = GetDictApi(engine);
+	stringTypeId = api.stringTypeId;
+	dictType = api.type;
+	fnOpIndex = api.opIndex;
+	fnGetKeys = api.getKeys;
+	fnExists = api.exists;
+	fnSet = api.set;
 }
 CScriptArray* CDictHelper::getKeys()
 {
@@ -39,32 +70,31 @@ CScriptArray* CDictHelper::getKeys()
 		engine->ReturnContext(ctx);
 		return r;
 	}
+	engine->ReturnContext(ctx);
 	return nullptr;
 }
+// Reads the keys through the script's own getKeys(). The dictionary iterator functions
+// of asext crash on some server builds.
 std::vector<std::string> CDictHelper::getKeysV2()
 {
 	std::vector<std::string> keys;
-	auto dict = (CScriptDictionary*)basePtr;
-	if (!ASEXT_CScriptDictionary_IsEmpty(dict))
-	{
-		std_string typeName{};
-		typeName.assign("string");
-		asITypeInfo* pStringTypeInfo = ASEXT_CASBaseManager_GetTypeInfoByName(ASEXT_GetServerManager(), &typeName);
-		CScriptDictionary_CIterator it{}, itend{};
-		ASEXT_CScriptDictionary_begin(dict, &it);ASEXT_CScriptDictionary_end(dict, &itend);
-		for (; ASEXT_CScriptDictionary_CIterator_operator_NE(&it, &itend); ASEXT_CScriptDictionary_CIterator_operator_PP(&it))
-		{
-			const CString* key = ASEXT_CScriptDictionary_CIterator_GetKey(&it);
-			keys.push_back(key->c_str());
-		}
-	}
+	CScriptArray* names = getKeys();
+	if (!names)
+		return keys;
+	const size_t size = names->size();
+	for (size_t i = 0; i < size; i++)
+		keys.push_back(static_cast<CString*>(Array_At(names, i))->c_str());
+	engine->ReleaseScriptObject(names, engine->GetTypeInfoByDecl("array<string>"));
 	return keys;
 }
 
 CScriptDictValue* CDictHelper::getByName(std::string name)
 {
-	auto str = CreateString(name.c_str());
-	return getByName(*str);
+	CString str{};
+	str.assign(name.c_str(), name.size());
+	auto value = getByName(str);
+	str.dtor();
+	return value;
 }
 
 CScriptDictValue* CDictHelper::getByName(CString& name)
@@ -79,6 +109,8 @@ CScriptDictValue* CDictHelper::getByName(CString& name)
 		engine->ReturnContext(ctx);
 		return static_cast<CScriptDictValue*>(obj);
 	}
+	//added missed
+	engine->ReturnContext(ctx);
 	return nullptr;
 }
 CString& CDictHelper::getString(CString& name)
@@ -90,9 +122,7 @@ CString& CDictHelper::getString(CString& name)
 
 		return *(CString*)v->GetAddressOfValue();
 	}
-	CString* str = new CString();
-	str->assign("", 0);	
-	return *str;
+	return *TempString("");
 }
 void CDictHelper::setByName(CString& name, void* obj, int typeId)
 {
@@ -182,21 +212,23 @@ CDateTimeHelper::CDateTimeHelper(void* base)
 	basePtr = base;
 	auto manager = ASEXT_GetServerManager();
 	this->engine = manager->scriptEngine;
-	this->dateTimeType = engine->GetTypeInfoByDecl("DateTime");
-	this->funcDefs = {
-		{"GetSeconds",  this->dateTimeType->GetMethodByName("GetSeconds")},
-		{"GetMinutes",  this->dateTimeType->GetMethodByName("GetMinutes")},
-		{"GetHour",  this->dateTimeType->GetMethodByName("GetHour")},
-		{"GetDayOfMonth",  this->dateTimeType->GetMethodByName("GetDayOfMonth")},
-		{"GetMonth",  this->dateTimeType->GetMethodByName("GetMonth")},
-		{"GetYear",  this->dateTimeType->GetMethodByName("GetYear")},
-		{"SetSeconds",  this->dateTimeType->GetMethodByName("SetSeconds")},
-		{"SetMinutes",  this->dateTimeType->GetMethodByName("SetMinutes")},
-		{"SetHour",  this->dateTimeType->GetMethodByName("SetHour")},
-		{"SetDayOfMonth",  this->dateTimeType->GetMethodByName("SetDayOfMonth")},
-		{"SetMonth",  this->dateTimeType->GetMethodByName("SetMonth")},
-		{"SetYear",  this->dateTimeType->GetMethodByName("SetYear")}
-	};
+	// looked up once per engine, not for every DateTime that is read or written
+	static asIScriptEngine* cachedEngine = nullptr;
+	static asITypeInfo* cachedType = nullptr;
+	static std::unordered_map<std::string, asIScriptFunction*> cachedDefs;
+	if (cachedEngine != this->engine)
+	{
+		cachedEngine = this->engine;
+		cachedType = engine->GetTypeInfoByDecl("DateTime");
+		cachedDefs.clear();
+		for (const char* method : { "GetSeconds", "GetMinutes", "GetHour", "GetDayOfMonth", "GetMonth", "GetYear",
+			"SetSeconds", "SetMinutes", "SetHour", "SetDayOfMonth", "SetMonth", "SetYear" })
+		{
+			cachedDefs[method] = cachedType->GetMethodByName(method);
+		}
+	}
+	this->dateTimeType = cachedType;
+	this->funcDefs = &cachedDefs;
 }
 asUINT CDateTimeHelper::GetSeconds()
 {
@@ -209,6 +241,8 @@ asUINT CDateTimeHelper::GetSeconds()
 		return res;
 
 	}
+	engine->ReturnContext(ctx);
+
 	return asUINT();
 }
 asUINT CDateTimeHelper::GetMinutes()
@@ -221,6 +255,7 @@ asUINT CDateTimeHelper::GetMinutes()
 		engine->ReturnContext(ctx);
 		return r;
 	}
+	engine->ReturnContext(ctx);
 	return asUINT();
 }
 asUINT CDateTimeHelper::GetHour()
@@ -233,6 +268,7 @@ asUINT CDateTimeHelper::GetHour()
 		engine->ReturnContext(ctx);
 		return r;
 	}
+	engine->ReturnContext(ctx);
 	return asUINT();
 }
 asUINT CDateTimeHelper::GetDayOfMonth()
@@ -245,6 +281,7 @@ asUINT CDateTimeHelper::GetDayOfMonth()
 		engine->ReturnContext(ctx);
 		return r;
 	}
+	engine->ReturnContext(ctx);
 	return asUINT();
 }
 asUINT CDateTimeHelper::GetMonth()
@@ -257,6 +294,7 @@ asUINT CDateTimeHelper::GetMonth()
 		engine->ReturnContext(ctx);
 		return r;
 	}
+	engine->ReturnContext(ctx);
 	return asUINT();
 }
 asUINT CDateTimeHelper::GetYear()
@@ -269,6 +307,7 @@ asUINT CDateTimeHelper::GetYear()
 		engine->ReturnContext(ctx);
 		return r;
 	}
+	engine->ReturnContext(ctx);
 	return asUINT();
 }
 
@@ -350,12 +389,17 @@ std::time_t CDateTimeHelper::ToUnix()
 	timeInfo.tm_hour = this->GetHour();
 	timeInfo.tm_min = this->GetMinutes();
 	timeInfo.tm_sec = this->GetSeconds();
-	return static_cast<std::time_t>(std::mktime(&timeInfo));
+	// the fields are UTC, like the ones FillFromUnix writes; mktime would read them as local time
+#ifdef _WIN32
+	return _mkgmtime(&timeInfo);
+#else
+	return timegm(&timeInfo);
+#endif
 }
 
 asIScriptContext* CDateTimeHelper::initContext(std::string fnName)
 {
-	return initContext(funcDefs[fnName]);
+	return initContext(funcDefs->at(fnName));
 }
 
 asIScriptContext* CDateTimeHelper::initContext(asIScriptFunction* fn)
@@ -389,6 +433,7 @@ bool CAnyHelper::Retrieve(void* obj, int typeId)
 		engine->ReturnContext(ctx);
 		return r;
 	}
+	engine->ReturnContext(ctx);
 	return false;
 }
 

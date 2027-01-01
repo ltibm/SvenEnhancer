@@ -58,6 +58,8 @@ struct AdminState {
 	bool isOwner = false;
 };
 extern std::unordered_map<std::string, AdminState> g_AdminMap;
+//text of the say command being handled, as the engine received it
+extern std::string g_RawSayText;
 extern std::unordered_map<std::string, std::vector<ClientCmdEntry>> m_ClientCmds;
 extern std::unordered_map<std::string, std::vector<ServerCmdEntry>> m_ServerCmds;
 extern std::unordered_map<std::string, struct CustomEvent> m_CustomEventKeys;
@@ -154,6 +156,7 @@ public:
 	CString* BASE64Encode(CString& data);
 	CString* BASE64Decode(CString& data);
 	CString* InfoKeyValue(CString& info, CString& key);
+	CString* GetRawSayText();
 
 	RefObject* pDictionary = nullptr;
 	MySqlConnection* MySqlConnection_Create(MySqlConnectionConfig& config);

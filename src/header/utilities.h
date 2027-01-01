@@ -307,6 +307,11 @@ inline std::string AsGenericFormat(asIScriptGeneric* gen, std::string format, in
 					else
 						writed = snprintf(part, sizeof(part), subFormat.c_str(), (double)*(float*)addr);
 				}
+				// %L: a translated text from SE.LangParam, however long
+				else if (type == 'L') {
+					if (!isNull && typeId == gen->GetEngine()->GetTypeIdByDecl("string"))
+						finalResult += ((CString*)addr)->c_str();
+				}
 				else if (type == 's') {
 					CString* s = (CString*)addr;
 					if(!isNull)

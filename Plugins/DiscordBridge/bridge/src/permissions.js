@@ -4,26 +4,31 @@ export const MAX_COMMAND_LENGTH = 200;
 export function grantsFor(config, roleIds) {
   const commands = new Set();
   let say = false;
+  let matched = false;
   for (const role of config.roles) {
     if (!roleIds.includes(role.id)) continue;
+    matched = true;
     say ||= role.say;
     for (const command of role.commands) commands.add(command);
   }
-  return { say, commands };
+  return { say, commands, matched };
 }
 
+/** A refusal carries a text key of i18n.js and its variables. */
 export function checkCommand(config, roleIds, text) {
   const command = String(text).trim();
-  if (!command) return { ok: false, reason: 'Komut boş.' };
-  if (command.length > MAX_COMMAND_LENGTH) return { ok: false, reason: 'Komut çok uzun.' };
-  if (/[\x00-\x1f\x7f]/.test(command)) return { ok: false, reason: 'Komut satır sonu veya kontrol karakteri içeremez.' };
+  const refuse = (key, vars = {}) => ({ ok: false, key, vars });
+  if (!command) return refuse('emptyCommand');
+  if (command.length > MAX_COMMAND_LENGTH) return refuse('longCommand');
+  if (/[\x00-\x1f\x7f]/.test(command)) return refuse('controlCharacter');
 
-  const { commands } = grantsFor(config, roleIds);
+  const { commands, matched } = grantsFor(config, roleIds);
   if (commands.has('*')) return { ok: true, command };
+  if (!matched) return refuse('noRole');
 
   // ";" would chain a second command past the allow list
-  if (command.includes(';')) return { ok: false, reason: '";" yalnızca tam yetkili roller için.' };
+  if (command.includes(';')) return refuse('semicolon');
   const name = command.split(/\s+/)[0].toLowerCase();
-  if (!commands.has(name)) return { ok: false, reason: `"${name}" komutu için yetkiniz yok.` };
+  if (!commands.has(name)) return refuse('needsPermission', { name, granted: [...commands].join(', ') });
   return { ok: true, command };
 }

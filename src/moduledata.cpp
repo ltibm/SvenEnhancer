@@ -1,6 +1,7 @@
 #include <moduledata.h>
 #include <mysql_sven.h>
 #include <sqlite3_sven.h>
+#include <lang.h>
 std::vector<ModuleData*> g_ModuleData;
 std::vector<ModuleReadyData*> g_ModuleReadyData;
 ModuleData* findModuleByModuleName(char* module)
@@ -35,6 +36,7 @@ void deleteModuleData(asIScriptModule* module)
 {
 	SqliteConnection::CloseAllConnectionsByModule(module);
 	MySqlAsync_ForgetModule(module);
+	g_SELang.ForgetModule(module);
 	//Remove all register clientcmds
 	g_SE->UnregisterClientCmdsByModule(module);
 	//Remove all register servercmds

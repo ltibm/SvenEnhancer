@@ -5,26 +5,37 @@ import {
 } from 'discord.js';
 import { checkCommand, grantsFor, MAX_COMMAND_LENGTH } from './permissions.js';
 import { escapeDiscord, formatEvent, toGameText } from './text.js';
-import { ACTIONS, isMapName, parsePlayers } from './players.js';
+import { ACTIONS, isMapName, parseInfo, parsePlayers } from './players.js';
+import { channelLanguage, replyLanguage, t } from './i18n.js';
+
+// English names, Discord shows the Turkish ones to users whose client is in Turkish.
+const named = (builder, name, trName, description, trDescription) => builder
+  .setName(name).setNameLocalizations({ tr: trName })
+  .setDescription(description).setDescriptionLocalizations({ tr: trDescription });
+const command = (...texts) => named(new SlashCommandBuilder(), ...texts);
 
 const COMMANDS = [
-  new SlashCommandBuilder().setName('durum').setDescription('Sunucu, harita ve oyuncu listesi'),
-  new SlashCommandBuilder().setName('komut').setDescription('Sunucu konsol komutu çalıştır')
-    .addStringOption((o) => o.setName('komut').setDescription('Örn: changelevel stadium4')
+  command('status', 'durum', 'Server, map and player list', 'Sunucu, harita ve oyuncu listesi'),
+  command('command', 'komut', 'Run a server console command', 'Sunucu konsol komutu çalıştır')
+    .addStringOption((o) => named(o, 'command', 'komut', 'E.g. changelevel stadium4', 'Örn: changelevel stadium4')
       .setRequired(true).setMaxLength(MAX_COMMAND_LENGTH)),
-  new SlashCommandBuilder().setName('soyle').setDescription('Oyun sohbetine mesaj gönder')
-    .addStringOption((o) => o.setName('mesaj').setDescription('Mesaj').setRequired(true).setMaxLength(150)),
-  new SlashCommandBuilder().setName('oyuncular').setDescription('Oyuncu listesi ve oyuncu işlemleri'),
-  new SlashCommandBuilder().setName('map').setDescription('Haritayı değiştir')
-    .addStringOption((o) => o.setName('harita').setDescription('Örn: svencoop1').setRequired(true).setMaxLength(64)),
-  new SlashCommandBuilder().setName('kick').setDescription('Oyuncuyu sunucudan at')
-    .addStringOption((o) => o.setName('oyuncu').setDescription('Oyuncu').setRequired(true).setAutocomplete(true))
-    .addStringOption((o) => o.setName('sebep').setDescription('Sebep').setMaxLength(60)),
-].map((command) => command.toJSON());
+  command('say', 'soyle', 'Send a message to the game chat', 'Oyun sohbetine mesaj gönder')
+    .addStringOption((o) => named(o, 'message', 'mesaj', 'Message', 'Mesaj').setRequired(true).setMaxLength(150)),
+  command('players', 'oyuncular', 'Player list and player actions', 'Oyuncu listesi ve oyuncu işlemleri'),
+  command('map', 'map', 'Change the map', 'Haritayı değiştir')
+    .addStringOption((o) => named(o, 'map', 'harita', 'E.g. svencoop1', 'Örn: svencoop1').setRequired(true).setMaxLength(64)),
+  command('kick', 'kick', 'Kick a player', 'Oyuncuyu sunucudan at')
+    .addStringOption((o) => named(o, 'player', 'oyuncu', 'Player', 'Oyuncu').setRequired(true).setAutocomplete(true))
+    .addStringOption((o) => named(o, 'reason', 'sebep', 'Reason', 'Sebep').setMaxLength(60)),
+].map((builder) => builder.toJSON());
+
+const PRESENCE_MS = 20_000;
 
 export class DiscordBot {
   #queues = new Map();
   #flushTimer = null;
+  #presenceTimer = null;
+  #presence = '';
 
   constructor({ store, game }) {
     this.store = store;
@@ -46,17 +57,19 @@ export class DiscordBot {
 
     store.on('change', () => this.#registerCommands());
     game.on('game', (type, data) => this.#onGameEvent(type, data));
-    game.on('connect', () => this.#announce('Oyun sunucusu bağlandı.'));
-    game.on('disconnect', () => { this.#announce('Oyun sunucusu bağlantısı koptu.'); this.#updatePresence(); });
+    game.on('connect', () => this.#announce('gameConnected'));
+    game.on('disconnect', () => { this.#announce('gameDisconnected'); this.#updatePresence(); });
   }
 
   async login(token) {
     await this.client.login(token);
     this.#flushTimer = setInterval(() => this.#flush(), 1200);
+    this.#presenceTimer = setInterval(() => this.#updatePresence(), PRESENCE_MS);
   }
 
   stop() {
     clearInterval(this.#flushTimer);
+    clearInterval(this.#presenceTimer);
     return this.client.destroy();
   }
 
@@ -83,9 +96,21 @@ export class DiscordBot {
     guild?.commands.set(COMMANDS).catch(logError);
   }
 
-  #updatePresence() {
+  /** Map and player count under the bot's name. */
+  async #updatePresence() {
     if (!this.client.isReady()) return;
-    const text = this.game.connected && this.game.info?.map ? String(this.game.info.map) : 'sunucu bekleniyor';
+    const lang = channelLanguage(this.store.value.language);
+    let text = t(lang, 'waiting');
+    if (this.game.connected) {
+      const result = await this.game.request('info', { lang }, 3000);
+      const info = result.ok ? parseInfo(result.text) : null;
+      if (info) text = t(lang, 'presence', info);
+      // an older plugin has no "info", and no answer comes while the map loads
+      else if (this.game.info?.map) text = String(this.game.info.map);
+    }
+    // Discord limits how often the status may change
+    if (text === this.#presence) return;
+    this.#presence = text;
     this.client.user.setActivity(text, { type: ActivityType.Watching });
   }
 
@@ -110,17 +135,18 @@ export class DiscordBot {
     }
   }
 
-  #announce(message) {
+  #announce(key) {
     const config = this.store.value;
+    const message = t(channelLanguage(config.language), key);
     if (config.events.server) this.#queue(config.logChannelId, formatEvent('server', { message }));
   }
 
   #onGameEvent(type, data) {
     const config = this.store.value;
-    if (type === 'hello' || type === 'map') this.#updatePresence();
+    if (['hello', 'map', 'join', 'leave'].includes(type)) this.#updatePresence().catch(logError);
     if (!config.events[type]) return;
     const channelId = type === 'chat' ? config.chatChannelId : config.logChannelId;
-    this.#queue(channelId, formatEvent(type, data));
+    this.#queue(channelId, formatEvent(type, data, channelLanguage(config.language)));
   }
 
   #onMessage(message) {
@@ -137,88 +163,92 @@ export class DiscordBot {
     if (interaction.isAutocomplete()) return this.#suggestPlayers(interaction);
     if (!interaction.isChatInputCommand() && !interaction.isStringSelectMenu() && !interaction.isButton()) return;
     const reply = (content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    const lang = replyLanguage(config.language, interaction.locale);
 
-    if (!config.guildId || interaction.guildId !== config.guildId) return reply('Bu sunucu panelde seçili değil.');
+    if (!config.guildId || interaction.guildId !== config.guildId) return reply(t(lang, 'wrongGuild'));
     if (config.commandChannelId && interaction.channelId !== config.commandChannelId) {
-      return reply(`Komutlar yalnızca <#${config.commandChannelId}> kanalında kullanılabilir.`);
+      return reply(t(lang, 'wrongChannel', { channel: config.commandChannelId }));
     }
 
     const roleIds = [...interaction.member.roles.cache.keys()];
     const grants = grantsFor(config, roleIds);
     const who = toGameText(interaction.member.displayName, 20);
 
-    if (interaction.isStringSelectMenu() || interaction.isButton()) return this.#onComponent(interaction, roleIds, who);
+    if (interaction.isStringSelectMenu() || interaction.isButton()) {
+      return this.#onComponent(interaction, roleIds, who, lang);
+    }
 
     const mayLook = config.publicStatus || grants.say || grants.commands.size > 0;
 
-    if (interaction.commandName === 'oyuncular') {
-      if (!mayLook) return reply('Yetkiniz yok.');
+    if (interaction.commandName === 'players') {
+      if (!mayLook) return reply(t(lang, 'noPermission'));
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      return interaction.editReply(await this.#playerList());
+      return interaction.editReply(await this.#playerList(lang));
     }
 
     if (interaction.commandName === 'map') {
-      const map = interaction.options.getString('harita', true).trim();
-      if (!isMapName(map)) return reply('Geçersiz harita adı.');
-      return this.#act(interaction, roleIds, `changelevel ${map}`, { action: 'map', map, user: who });
+      const map = interaction.options.getString('map', true).trim();
+      if (!isMapName(map)) return reply(t(lang, 'invalidMap'));
+      return this.#act(interaction, lang, roleIds, `changelevel ${map}`, { action: 'map', map, user: who });
     }
 
     if (interaction.commandName === 'kick') {
-      const userId = Number(interaction.options.getString('oyuncu', true));
-      if (!Number.isInteger(userId) || userId <= 0) return reply('Oyuncuyu listeden seçin.');
-      const reason = toGameText(interaction.options.getString('sebep') ?? '', 60);
-      return this.#act(interaction, roleIds, `kick #${userId}`, { action: 'kick', userid: userId, reason, user: who });
+      const userId = Number(interaction.options.getString('player', true));
+      if (!Number.isInteger(userId) || userId <= 0) return reply(t(lang, 'pickFromList'));
+      const reason = toGameText(interaction.options.getString('reason') ?? '', 60);
+      return this.#act(interaction, lang, roleIds, `kick #${userId}`,
+        { action: 'kick', userid: userId, reason, user: who });
     }
 
-    if (interaction.commandName === 'durum') {
-      if (!mayLook) return reply('Yetkiniz yok.');
+    if (interaction.commandName === 'status') {
+      if (!mayLook) return reply(t(lang, 'noPermission'));
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const result = await this.game.request('status');
-      return interaction.editReply(escapeDiscord(result.text).slice(0, 2000) || 'Boş yanıt.');
+      const result = await this.game.request('status', { lang });
+      return interaction.editReply(shown(lang, result) || t(lang, 'emptyReply'));
     }
 
-    if (interaction.commandName === 'soyle') {
-      if (!grants.say) return reply('Mesaj gönderme yetkiniz yok.');
-      const message = toGameText(interaction.options.getString('mesaj', true), 150);
+    if (interaction.commandName === 'say') {
+      if (!grants.say) return reply(t(lang, 'noSayPermission'));
+      const message = toGameText(interaction.options.getString('message', true), 150);
       const sent = message && this.game.send('say', { user: who, message });
       // shown in the channel too, so everyone sees who answered what
       if (sent) {
         this.#queue(config.chatChannelId || interaction.channelId,
           `💬 **${escapeDiscord(who)}** (Discord): ${escapeDiscord(message)}`);
       }
-      return reply(sent ? 'Gönderildi.' : 'Gönderilemedi (oyun sunucusu bağlı değil).');
+      return reply(t(lang, sent ? 'sent' : 'notSent'));
     }
 
-    if (interaction.commandName === 'komut') {
-      const text = interaction.options.getString('komut', true);
+    if (interaction.commandName === 'command') {
+      const text = interaction.options.getString('command', true);
       const check = checkCommand(config, roleIds, text);
-      if (!check.ok) {
-        this.#audit(interaction.user, text, `reddedildi: ${check.reason}`);
-        return reply(check.reason);
-      }
+      if (!check.ok) return this.#refuse(interaction, lang, text, check);
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const result = await this.game.request('cmd', { command: check.command, user: who });
-      this.#audit(interaction.user, check.command, result.ok ? 'iletildi' : result.text);
-      return interaction.editReply(escapeDiscord(result.text).slice(0, 2000));
+      const result = await this.game.request('cmd', { command: check.command, user: who, lang });
+      this.#audit(interaction.user, check.command, outcome(this.store.value, result, 'delivered'));
+      return interaction.editReply(shown(lang, result));
     }
   }
 
+  #refuse(interaction, lang, command, check) {
+    const channel = channelLanguage(this.store.value.language);
+    this.#audit(interaction.user, command, t(channel, 'rejected', { reason: t(channel, check.key, check.vars) }));
+    return interaction.reply({ content: t(lang, check.key, check.vars), flags: MessageFlags.Ephemeral });
+  }
+
   /** Checks the permission, sends a player or map action to the game and records it. */
-  async #act(interaction, roleIds, command, data) {
+  async #act(interaction, lang, roleIds, command, data) {
     const check = checkCommand(this.store.value, roleIds, command);
-    if (!check.ok) {
-      this.#audit(interaction.user, command, `reddedildi: ${check.reason}`);
-      return interaction.reply({ content: check.reason, flags: MessageFlags.Ephemeral });
-    }
+    if (!check.ok) return this.#refuse(interaction, lang, command, check);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const result = await this.game.request('action', data);
-    this.#audit(interaction.user, command, result.text);
-    return interaction.editReply(escapeDiscord(result.text).slice(0, 2000));
+    const result = await this.game.request('action', { ...data, lang });
+    this.#audit(interaction.user, command, outcome(this.store.value, result));
+    return interaction.editReply(shown(lang, result));
   }
 
   async #players(timeoutMs) {
     const result = await this.game.request('players', {}, timeoutMs);
-    return result.ok ? { players: parsePlayers(result.text) } : { error: result.text };
+    return result.ok ? { players: parsePlayers(result.text) } : { error: result };
   }
 
   async #suggestPlayers(interaction) {
@@ -236,23 +266,23 @@ export class DiscordBot {
       .map((p) => ({ name: `${p.name} (${p.steamId})`.slice(0, 100), value: String(p.userId) })));
   }
 
-  async #playerList(note = '') {
+  async #playerList(lang, note = '') {
     const { players, error } = await this.#players();
     const content = (text) => ({ content: [note, text].filter(Boolean).join('\n').slice(0, 2000), components: [] });
-    if (error) return content(escapeDiscord(error));
-    if (!players.length) return content('Sunucuda oyuncu yok.');
+    if (error) return content(shown(lang, error));
+    if (!players.length) return content(t(lang, 'noPlayers'));
 
     // a select menu holds at most 25 entries
-    const menu = new StringSelectMenuBuilder().setCustomId('player').setPlaceholder('Oyuncu seçin')
+    const menu = new StringSelectMenuBuilder().setCustomId('player').setPlaceholder(t(lang, 'pickPlayer'))
       .addOptions(players.slice(0, 25).map((p) => ({
         label: p.name.slice(0, 100) || '?',
-        description: `#${p.userId} · ${p.steamId}${p.alive ? '' : ' · ölü'}`.slice(0, 100),
+        description: `#${p.userId} · ${p.steamId}${p.alive ? '' : ` · ${t(lang, 'dead')}`}`.slice(0, 100),
         value: String(p.userId),
       })));
-    return { ...content(`**${players.length}** oyuncu`), components: [new ActionRowBuilder().addComponents(menu)] };
+    return { ...content(t(lang, 'playerCount', { count: players.length })), components: [new ActionRowBuilder().addComponents(menu)] };
   }
 
-  async #onComponent(interaction, roleIds, who) {
+  async #onComponent(interaction, roleIds, who, lang) {
     const config = this.store.value;
 
     if (interaction.customId === 'player') {
@@ -260,15 +290,15 @@ export class DiscordBot {
       const userId = Number(interaction.values[0]);
       const { players = [] } = await this.#players();
       const player = players.find((p) => p.userId === userId);
-      if (!player) return interaction.editReply(await this.#playerList('Oyuncu artık sunucuda değil.'));
+      if (!player) return interaction.editReply(await this.#playerList(lang, t(lang, 'playerGone')));
 
       const buttons = Object.entries(ACTIONS)
         .filter(([, a]) => checkCommand(config, roleIds, `${a.command} x`).ok)
-        .map(([key, a]) => new ButtonBuilder().setCustomId(`act:${key}:${userId}`).setLabel(a.label)
+        .map(([key, a]) => new ButtonBuilder().setCustomId(`act:${key}:${userId}`).setLabel(t(lang, key))
           .setStyle(a.action === 'ban' ? ButtonStyle.Danger : ButtonStyle.Secondary));
       return interaction.editReply({
         content: `**${escapeDiscord(player.name)}** (${escapeDiscord(player.steamId)})`
-          + (buttons.length ? '' : '\nBu oyuncu için işlem yetkiniz yok.'),
+          + (buttons.length ? '' : `\n${t(lang, 'noPlayerAction')}`),
         components: buttons.length ? [new ActionRowBuilder().addComponents(buttons)] : [],
       });
     }
@@ -277,17 +307,15 @@ export class DiscordBot {
     const chosen = kind === 'act' && ACTIONS[key];
     if (!chosen) return;
     // checked again: roles or settings may have changed since the buttons were shown
-    const command = `${chosen.command} #${Number(id)}${chosen.minutes === undefined ? '' : ` (${chosen.label})`}`;
+    const label = chosen.minutes === undefined ? '' : ` (${t(channelLanguage(config.language), key)})`;
+    const command = `${chosen.command} #${Number(id)}${label}`;
     const check = checkCommand(config, roleIds, command);
-    if (!check.ok) {
-      this.#audit(interaction.user, command, `reddedildi: ${check.reason}`);
-      return interaction.reply({ content: check.reason, flags: MessageFlags.Ephemeral });
-    }
+    if (!check.ok) return this.#refuse(interaction, lang, command, check);
     await interaction.deferUpdate();
     const result = await this.game.request('action',
-      { action: chosen.action, userid: Number(id), minutes: chosen.minutes ?? 0, reason: '', user: who });
-    this.#audit(interaction.user, command, result.text);
-    return interaction.editReply({ content: escapeDiscord(result.text).slice(0, 2000), components: [] });
+      { action: chosen.action, userid: Number(id), minutes: chosen.minutes ?? 0, reason: '', user: who, lang });
+    this.#audit(interaction.user, command, outcome(config, result));
+    return interaction.editReply({ content: shown(lang, result), components: [] });
   }
 
   #audit(user, command, outcome) {
@@ -297,6 +325,18 @@ export class DiscordBot {
     this.#queue(this.store.value.auditChannelId,
       `🛠️ <@${user.id}>: \`${shown.replace(/`/g, "'")}\` → ${escapeDiscord(outcome)}`);
   }
+}
+
+/** The game's answer for Discord, or why there is none. */
+function shown(lang, result) {
+  return (result.code ? t(lang, result.code) : escapeDiscord(result.text)).slice(0, 2000);
+}
+
+/** The audit log entry of a game request. */
+function outcome(config, result, success) {
+  const lang = channelLanguage(config.language);
+  if (result.code) return t(lang, result.code);
+  return result.ok && success ? t(lang, success) : result.text;
 }
 
 function logError(error) {

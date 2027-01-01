@@ -1,6 +1,7 @@
 // Settings edited from the panel, stored in config.json.
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
+import { LANGUAGES } from './i18n.js';
 
 export const EVENT_NAMES = ['chat', 'join', 'leave', 'map', 'death', 'server'];
 
@@ -17,12 +18,15 @@ export function sanitizeConfig(input = {}) {
     const id = snowflake(role?.id);
     if (!id || roles.some((r) => r.id === id)) continue;
     const commands = (Array.isArray(role.commands) ? role.commands : [])
-      .map((c) => String(c).trim().toLowerCase())
-      .filter((c) => c && !/[\s;"]/.test(c));
+      // "changelevel kick" or "/map" typed in the panel must not silently grant nothing
+      .flatMap((c) => String(c).toLowerCase().split(/[\s,;]+/))
+      .map((c) => c.replace(/^\/+/, ''))
+      .filter((c) => c && !c.includes('"'));
     roles.push({ id, commands: [...new Set(commands)], say: role.say === true });
   }
 
   return {
+    language: LANGUAGES.includes(input.language) ? input.language : 'auto',
     guildId: snowflake(input.guildId),
     chatChannelId: snowflake(input.chatChannelId),
     logChannelId: snowflake(input.logChannelId),

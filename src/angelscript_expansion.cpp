@@ -7,6 +7,7 @@
 #include <gameevents.h>
 #include <tvalue.h>
 #include <websocketclient.h>
+#include <lang.h>
 
 CASDocumentation* asDoc = nullptr;
 SvenEnhancerAs* g_SE = nullptr;
@@ -30,6 +31,14 @@ void AS_CALL hookDiscard(asIScriptModule* pThis) {
 static CString* String_Interpolate(CString& str, void* dict)
 {
 	return g_SE->Interpolate(str, (void*)dict);
+}
+static CString* String_Translate(CString& key, void* player, void* params)
+{
+	return g_SELang.Get(player, key, params);
+}
+static CString* SE_LangParam(SvenEnhancerAs*, CString& key, void* player, void* params)
+{
+	return g_SELang.Get(player, key, params);
 }
 inline void* GetEdictData(edict_t* edict)
 {
@@ -397,6 +406,7 @@ void AngelScript_Expand()
 
 		engine->RegisterObjectMethod("SvenEnhancer", "string& get_VERSION() const", asMETHOD(SvenEnhancerAs, Version), asCALL_THISCALL);
 		engine->RegisterObjectMethod("SvenEnhancer", "string& InfoKeyValue(string&in info, string&in key) const", asMETHOD(SvenEnhancerAs, InfoKeyValue), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancer", "string& GetRawSayText() const", asMETHOD(SvenEnhancerAs, GetRawSayText), asCALL_THISCALL);
 
 		engine->RegisterObjectMethod("SvenEnhancer", "JValue@ JsonParse(string& in input)", asMETHOD(SvenEnhancerAs, Json_Parse), asCALL_THISCALL);
 		engine->RegisterObjectMethod("SvenEnhancer", "JValue@ JsonParseFromFile(string& in path)", asMETHOD(SvenEnhancerAs, Json_ParseFromFile), asCALL_THISCALL);
@@ -750,6 +760,22 @@ void AngelScript_Expand()
 		engine->RegisterObjectMethod("SvenEnhancer", "SEPlayerState@ GetPlayerState(edict_t@ edict) const", asMETHOD(SvenEnhancerAs, GetPlayerStateE), asCALL_THISCALL);
 		engine->RegisterObjectMethod("SvenEnhancer", "SEPlayerState@ GetPlayerState(CBasePlayer@ player) const", asMETHOD(SvenEnhancerAs, GetPlayerStateP), asCALL_THISCALL);
 
+		// translations
+		engine->RegisterObjectType("SvenEnhancerLang", 0, asOBJ_REF | asOBJ_NOCOUNT);
+		engine->RegisterObjectMethod("SvenEnhancerLang", "bool Load(const string&in path, bool isInline = false)", asMETHOD(SvenEnhancerLang, Load), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancerLang", "void Set(const string&in lang, const string&in key, const string&in text, bool isInline = false)", asMETHOD(SvenEnhancerLang, Set), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancerLang", "string& Get(CBasePlayer@ player, const string&in key, dictionary@+ params = null)", asMETHOD(SvenEnhancerLang, Get), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancerLang", "string& GetLang(const string&in lang, const string&in key, dictionary@+ params = null)", asMETHOD(SvenEnhancerLang, GetLang), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancerLang", "void SetDefaultLanguage(const string&in lang)", asMETHOD(SvenEnhancerLang, SetDefaultLanguage), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancerLang", "string& GetDefaultLanguage()", asMETHOD(SvenEnhancerLang, GetDefaultLanguage), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancerLang", "void SetPlayerLanguage(CBasePlayer@ player, const string&in lang)", asMETHOD(SvenEnhancerLang, SetPlayerLanguage), asCALL_THISCALL);
+		engine->RegisterObjectMethod("SvenEnhancerLang", "string& GetPlayerLanguage(CBasePlayer@ player)", asMETHOD(SvenEnhancerLang, GetPlayerLanguage), asCALL_THISCALL);
+		engine->RegisterObjectMethod("string", "string& Tr(CBasePlayer@ player = null, dictionary@+ params = null) const",
+			asFUNCTION(String_Translate), asCALL_CDECL_OBJFIRST);
+		engine->RegisterObjectMethod("SvenEnhancer", "string& LangParam(const string&in key, CBasePlayer@ player, dictionary@+ params = null) const",
+			asFUNCTION(SE_LangParam), asCALL_CDECL_OBJFIRST);
+		ASEXT_RegisterGlobalProperty(pASDoc, "Sven Enhancer Lang", "SvenEnhancerLang SE_LANG", &g_SELang);
+
 
 
 		RegisterGHooksAS(pASDoc, engine);
@@ -764,6 +790,12 @@ static std::unordered_set<std::string> ignored_clcmds = {
 };
 bool Angelscript_ClientCommand(edict_t* edict) {
 	std::string cmd = CMD_ARGV(0);
+	// copied before the game sees the command: its say handling can cut trailing UTF-8 bytes
+	bool isSay = cmd == "say" || cmd == "say_team";
+	const char* args = isSay ? CMD_ARGS() : nullptr;
+	g_RawSayText = args ? args : "";
+	if (g_RawSayText.size() >= 2 && g_RawSayText.front() == '"' && g_RawSayText.back() == '"')
+		g_RawSayText = g_RawSayText.substr(1, g_RawSayText.size() - 2);
 	if (cmd == "svenenhancer")
 	{
 		auto adminState = GetAdminState(edict);
@@ -836,6 +868,7 @@ void Angelscript_ClientDisconnect(edict_t* edict) {
 	if (!edict) return;
 	//Clear player data
 	g_SEEnt.ClearPlayerData(ENTINDEX(edict));
+	g_SELang.ForgetPlayer(ENTINDEX(edict));
 }
 
 //Map Start

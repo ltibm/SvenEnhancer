@@ -3,6 +3,7 @@
 #include <callbackitem.h>
 #include <sqlite3_sven.h>
 #include <tvalue.h>
+#include <lang.h>
 
 std::unordered_map<std::string, std::vector<ClientCmdEntry>> m_ClientCmds;
 std::unordered_map<std::string, std::vector<ServerCmdEntry>> m_ServerCmds;
@@ -144,6 +145,11 @@ CString* SvenEnhancerAs::InfoKeyValue(CString& info, CString& key)
 	CString * ret = TempString(res);
 	return ret;
 }
+std::string g_RawSayText;
+CString* SvenEnhancerAs::GetRawSayText()
+{
+	return TempString(g_RawSayText);
+}
 CString* SvenEnhancerAs::HMAC_SHA256AS(CString& key, CString& data)
 {
 	auto res = RestUtils::HMAC_SHA256(key.c_str(), data.c_str());
@@ -158,29 +164,7 @@ CString* SvenEnhancerAs::Interpolate(CString& input, void* dict)
 {
 	if (!dict)
 		return &input;
-	std::locale old;
-	std::string text = input.c_str();
-	std::regex double_braces(R"(\{\{([^{}]+)\}\})", std::regex_constants::extended);
-	text = std::regex_replace(text, double_braces, R"({$1})");
-	std::regex single_braces(R"(\{([^{}]+)\})", std::regex_constants::extended);
-	std::smatch match;
-	CDictHelper* helper = new CDictHelper(dict);
-	while (std::regex_search(text, match, single_braces))
-	{
-		std::string key = match[1].str();
-		auto splitted = split(key, ":");
-		if (splitted.size() == 0)
-			continue;
-		std::string fullMatch = match[0].str();
-		std::string fmt;
-		if (splitted.size() > 1)
-			fmt = splitted[1];
-		ScopedString k(splitted[0]);
-		std::string replacement = helper->getStdString(*k.get(), fmt);
-		text = match.prefix().str() + replacement + match.suffix().str();
-	}
-	//std::locale::global(old);
-	return TempString(text);
+	return TempString(InterpolateText(std::string(input.c_str(), input.size()), dict));
 }
 void SvenEnhancerAs::PluginExit()
 {

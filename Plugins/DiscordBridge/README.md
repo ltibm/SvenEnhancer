@@ -1,7 +1,10 @@
 # Discord Bridge
 
-Two-way connection between a Sven Co-op server and Discord, using the SvenEnhancer (1.20+)
+Two-way connection between a Sven Co-op server and Discord, using the SvenEnhancer
 `WebSocketClient`.
+
+> **Warning:** needs SvenEnhancer **1.27 or later** (`SE.GetRawSayText`). On older versions the
+> script does not compile.
 
 ```
 se_discordbridge.as  <-- WebSocket -->  bridge (Node.js)  <-->  Discord
@@ -10,8 +13,11 @@ se_discordbridge.as  <-- WebSocket -->  bridge (Node.js)  <-->  Discord
 
 - Game chat ↔ Discord channel
 - Join, leave, map change, (optional) death and connection logs
-- Slash commands: `/durum`, `/oyuncular` (pick a player, then kick, kill or ban), `/map`, `/kick`,
-  `/komut` (console command), `/soyle` (message to the game, also shown in the chat channel)
+- Slash commands: `/status`, `/players` (pick a player, then kick, kill or ban), `/map`, `/kick`,
+  `/command` (console command), `/say` (message to the game, also shown in the chat channel).
+  Turkish Discord clients see `/durum`, `/oyuncular`, `/komut` and `/soyle`.
+- Map and player count in the bot's status
+- Turkish and English bot texts and panel
 - Command names a role needs: `changelevel` for `/map`, `kick`, `banid` for the ban buttons, `kill`
 - Per role permissions; command attempts are written to an audit channel
 
@@ -58,8 +64,11 @@ chat: `green` (default), `blue`, `red` or `yellow`.
 ## 4. Panel
 
 Open <http://127.0.0.1:8766/> and log in with `PANEL_PASSWORD` from `.env`. Select the Discord
-server, the channels, what is forwarded and which role may run which command.
-Nothing is allowed until a role is added.
+server, the channels, what is forwarded, the bot language and which role may run which command
+(one tab per role). Nothing is allowed until a role is added.
+
+Bot language "auto" answers each user in their Discord language and writes channel messages and the
+bot status in Turkish.
 
 ## Security
 

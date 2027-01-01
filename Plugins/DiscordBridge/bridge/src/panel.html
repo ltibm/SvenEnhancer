@@ -3,76 +3,181 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sven Discord Köprüsü</title>
+<title>Sven Discord Bridge</title>
 <style>
-  :root { color-scheme: light dark; --line: #8884; --accent: #5865f2; }
-  body { font: 15px/1.45 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 20px 16px 60px; }
-  h1 { font-size: 20px; }
-  fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 16px; padding: 12px 16px; }
-  legend { font-weight: 600; padding: 0 6px; }
-  label.row { display: grid; grid-template-columns: 200px 1fr; gap: 10px; align-items: center; margin: 8px 0; }
-  select, input[type=text], input[type=password] { font: inherit; padding: 6px 8px; min-width: 0; }
-  button { font: inherit; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f4f8; --card: #fff; --field: #fff; --text: #1c1e26; --muted: #666b7a;
+    --line: #dfe1ea; --accent: #5865f2; --soft: #5865f214; --good: #1f9d55; --bad: #d64545;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14151a; --card: #1e1f26; --field: #17181e; --text: #e9eaf0; --muted: #9a9fb0;
+      --line: #31333d; --soft: #5865f229; --good: #3ecf7c; --bad: #ff6b6b; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; }
+  main { max-width: 820px; margin: 0 auto; padding: 24px 16px 96px; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 18px; }
+  h1 { font-size: 21px; margin: 0; flex: 1; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 16px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+  .status { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+  .status .card { margin: 0; padding: 12px 16px; }
+  .status small { display: block; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); margin-right: 8px; }
+  .dot.on { background: var(--good); }
+  label.row { display: grid; grid-template-columns: 220px 1fr; gap: 12px; align-items: center; margin: 10px 0; }
+  select, input[type=text], input[type=password] { font: inherit; color: inherit; background: var(--field);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 0; width: 100%; }
+  button { font: inherit; color: inherit; background: var(--card); padding: 7px 14px; border-radius: 8px;
+    border: 1px solid var(--line); cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .checks label { display: inline-block; margin: 0 16px 6px 0; }
-  .role { display: grid; grid-template-columns: 170px 1fr auto auto; gap: 8px; align-items: center; margin: 8px 0; }
-  .hint { opacity: .7; font-size: 13px; }
-  .pill { display: inline-block; border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; margin-right: 6px; }
-  @media (max-width: 560px) { label.row, .role { grid-template-columns: 1fr; } }
+  button.danger { color: var(--bad); }
+  input[type=checkbox] { accent-color: var(--accent); width: 17px; height: 17px; flex: none; margin: 3px 0 0; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  .tabs button { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); }
+  .tabs button[aria-selected=true] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
+  .option { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; cursor: pointer; }
+  .option:has(:checked) { border-color: var(--accent); background: var(--soft); }
+  .option small { display: block; color: var(--muted); }
+  .option:has(:disabled) { opacity: .5; cursor: default; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line); }
+  .bar div { max-width: 820px; margin: 0 auto; padding: 12px 16px; display: flex; gap: 12px; align-items: center; }
+  #login { max-width: 380px; margin: 0 auto; }
+  #language { width: auto; }
+  @media (max-width: 600px) { label.row, .grid, .status { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
-<h1>Sven Co-op ↔ Discord Köprüsü</h1>
+<main>
+<header>
+  <h1>Sven Co-op ↔ Discord</h1>
+  <select id="language" aria-label="Panel language"><option value="tr">Türkçe</option><option value="en">English</option></select>
+</header>
 
-<form id="login" hidden>
-  <fieldset>
-    <legend>Giriş</legend>
-    <label class="row">Panel parolası <input type="password" id="password" autocomplete="current-password" required></label>
-    <button class="primary">Giriş yap</button>
-  </fieldset>
+<form id="login" class="card" hidden>
+  <h2 data-t="signIn"></h2>
+  <p><label><span data-t="password"></span><input type="password" id="password" autocomplete="current-password" required></label></p>
+  <button class="primary" data-t="signInButton"></button>
+  <p class="hint" id="loginMessage" role="alert"></p>
 </form>
 
 <form id="settings" hidden>
-  <p><span class="pill" id="discordState"></span><span class="pill" id="gameState"></span></p>
+  <div class="status">
+    <div class="card"><small>Discord</small><span class="dot" id="discordDot"></span><span id="discordState"></span></div>
+    <div class="card"><small data-t="game"></small><span class="dot" id="gameDot"></span><span id="gameState"></span></div>
+  </div>
 
-  <fieldset>
-    <legend>Kanallar</legend>
-    <label class="row">Discord sunucusu <select id="guildId"></select></label>
-    <label class="row">Sohbet kanalı <select id="chatChannelId" data-channel></select></label>
-    <label class="row">Log kanalı <select id="logChannelId" data-channel></select></label>
-    <label class="row">Komut kayıt kanalı <select id="auditChannelId" data-channel></select></label>
-    <label class="row">Komutlar yalnızca burada <select id="commandChannelId" data-channel></select></label>
-  </fieldset>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="general" data-t="tabGeneral"></button>
+    <button type="button" role="tab" data-tab="relay" data-t="tabRelay"></button>
+    <button type="button" role="tab" data-tab="permissions" data-t="tabPermissions"></button>
+  </nav>
 
-  <fieldset class="checks">
-    <legend>Aktarılacaklar</legend>
-    <label><input type="checkbox" data-event="chat"> Oyun sohbeti</label>
-    <label><input type="checkbox" data-event="join"> Katılma</label>
-    <label><input type="checkbox" data-event="leave"> Ayrılma</label>
-    <label><input type="checkbox" data-event="map"> Harita değişimi</label>
-    <label><input type="checkbox" data-event="death"> Ölümler</label>
-    <label><input type="checkbox" data-event="server"> Bağlantı durumu</label>
-    <br>
-    <label><input type="checkbox" id="relayToGame"> Sohbet kanalındaki mesajları oyuna aktar</label>
-    <label><input type="checkbox" id="publicStatus"> /durum herkese açık</label>
-  </fieldset>
+  <section class="card" data-panel="general">
+    <label class="row"><span data-t="guild"></span><select id="guildId"></select></label>
+    <label class="row"><span data-t="chatChannel"></span><select id="chatChannelId" data-channel></select></label>
+    <label class="row"><span data-t="logChannel"></span><select id="logChannelId" data-channel></select></label>
+    <label class="row"><span data-t="auditChannel"></span><select id="auditChannelId" data-channel></select></label>
+    <label class="row"><span data-t="commandChannel"></span><select id="commandChannelId" data-channel></select></label>
+    <label class="row"><span data-t="botLanguage"></span>
+      <select id="botLanguage">
+        <option value="auto" data-t="languageAuto"></option><option value="tr">Türkçe</option><option value="en">English</option>
+      </select>
+    </label>
+  </section>
 
-  <fieldset>
-    <legend>Rol yetkileri</legend>
-    <p class="hint">Komut adlarını virgülle ayırın (örn. <code>changelevel, kick, banid</code>).
-      <code>*</code> tüm konsol komutlarına izin verir; yalnızca tam güvendiğiniz role verin.
-      <code>/map</code> için <code>changelevel</code>, <code>/kick</code> için <code>kick</code>, ban butonları için <code>banid</code>,
-      kill butonu için <code>kill</code> yazın. Listede olmayan rol hiçbir komut çalıştıramaz.</p>
-    <div id="roles"></div>
-    <button type="button" id="addRole">+ Rol ekle</button>
-  </fieldset>
+  <section class="card" data-panel="relay">
+    <h2 data-t="forwarded"></h2>
+    <div class="grid">
+      <label class="option"><input type="checkbox" data-event="chat"><span data-t="eventChat"></span></label>
+      <label class="option"><input type="checkbox" data-event="join"><span data-t="eventJoin"></span></label>
+      <label class="option"><input type="checkbox" data-event="leave"><span data-t="eventLeave"></span></label>
+      <label class="option"><input type="checkbox" data-event="map"><span data-t="eventMap"></span></label>
+      <label class="option"><input type="checkbox" data-event="death"><span data-t="eventDeath"></span></label>
+      <label class="option"><input type="checkbox" data-event="server"><span data-t="eventServer"></span></label>
+    </div>
+    <div class="grid">
+      <label class="option"><input type="checkbox" id="relayToGame"><span data-t="relayToGame"></span></label>
+      <label class="option"><input type="checkbox" id="publicStatus"><span data-t="publicStatus"></span></label>
+    </div>
+  </section>
 
-  <button class="primary">Kaydet</button> <span id="message" role="status"></span>
+  <section class="card" data-panel="permissions">
+    <h2 data-t="rolePermissions"></h2>
+    <p class="hint" data-t="rolesHint"></p>
+    <nav class="tabs" id="roleTabs" role="tablist"></nav>
+    <div id="rolePanel"></div>
+  </section>
+
+  <div class="bar"><div><button class="primary" data-t="save"></button><span id="message" role="status"></span></div></div>
 </form>
+</main>
 
 <script>
+const TEXT = {
+  tr: {
+    signIn: 'Giriş', password: 'Panel parolası', signInButton: 'Giriş yap', game: 'Oyun sunucusu',
+    connected: 'Bağlı', disconnected: 'Bağlı değil',
+    tabGeneral: 'Genel', tabRelay: 'Aktarım', tabPermissions: 'Yetkiler',
+    guild: 'Discord sunucusu', chatChannel: 'Sohbet kanalı', logChannel: 'Log kanalı', auditChannel: 'Komut kayıt kanalı',
+    commandChannel: 'Komutlar yalnızca burada', botLanguage: 'Bot dili',
+    languageAuto: 'Otomatik (yanıtlar kullanıcının dilinde, kanal mesajları Türkçe)',
+    forwarded: 'Discord’a aktarılacaklar', eventChat: 'Oyun sohbeti', eventJoin: 'Katılma', eventLeave: 'Ayrılma',
+    eventMap: 'Harita değişimi', eventDeath: 'Ölümler', eventServer: 'Bağlantı durumu',
+    relayToGame: 'Sohbet kanalındaki mesajları oyuna aktar', publicStatus: '/durum ve /oyuncular herkese açık',
+    rolePermissions: 'Rol yetkileri', rolesHint: 'Burada olmayan bir rol hiçbir komut çalıştıramaz. Değişiklikler Kaydet ile uygulanır.',
+    addRole: '+ Rol ekle', newRole: 'Yeni rol', role: 'Rol', pickRole: 'Rol seçin', removeRole: 'Rolü sil',
+    permMap: 'Harita değiştirme', permMapHint: '/map (changelevel)', permKick: 'Oyuncu atma', permKickHint: '/kick ve Kick butonu',
+    permKill: 'Öldürme', permKillHint: 'Oyuncu listesindeki Kill butonu', permBan: 'Banlama', permBanHint: 'Ban butonları (banid)',
+    permSay: 'Oyuna mesaj', permSayHint: '/soyle', permAll: 'Tam yetki',
+    permAllHint: 'Tüm konsol komutları. Yalnızca tam güvendiğiniz role verin.',
+    otherCommands: 'Diğer konsol komutları (/komut), virgül veya boşlukla',
+    save: 'Kaydet', saved: 'Kaydedildi.', none: '— yok —', choose: '— seçin —', unknown: 'bilinmiyor',
+    wrongPassword: 'Parola yanlış.', tooMany: 'Çok fazla deneme, bir dakika bekleyin.', loginRequired: 'Oturum bitti, sayfayı yenileyin.',
+    failed: 'İşlem başarısız.',
+  },
+  en: {
+    signIn: 'Sign in', password: 'Panel password', signInButton: 'Sign in', game: 'Game server',
+    connected: 'Connected', disconnected: 'Not connected',
+    tabGeneral: 'General', tabRelay: 'Relay', tabPermissions: 'Permissions',
+    guild: 'Discord server', chatChannel: 'Chat channel', logChannel: 'Log channel', auditChannel: 'Command log channel',
+    commandChannel: 'Commands only here', botLanguage: 'Bot language',
+    languageAuto: 'Automatic (replies in the user’s language, channel messages in Turkish)',
+    forwarded: 'Forwarded to Discord', eventChat: 'Game chat', eventJoin: 'Joins', eventLeave: 'Leaves',
+    eventMap: 'Map changes', eventDeath: 'Deaths', eventServer: 'Connection status',
+    relayToGame: 'Relay chat channel messages to the game', publicStatus: '/status and /players open to everyone',
+    rolePermissions: 'Role permissions', rolesHint: 'A role that is not listed cannot run anything. Press Save to apply changes.',
+    addRole: '+ Add role', newRole: 'New role', role: 'Role', pickRole: 'Pick a role', removeRole: 'Remove role',
+    permMap: 'Change map', permMapHint: '/map (changelevel)', permKick: 'Kick players', permKickHint: '/kick and the Kick button',
+    permKill: 'Kill players', permKillHint: 'Kill button of the player list', permBan: 'Ban players', permBanHint: 'Ban buttons (banid)',
+    permSay: 'Message the game', permSayHint: '/say', permAll: 'Full access',
+    permAllHint: 'Every console command. Only for a role you fully trust.',
+    otherCommands: 'Other console commands (/command), separated by commas or spaces',
+    save: 'Save', saved: 'Saved.', none: '— none —', choose: '— pick —', unknown: 'unknown',
+    wrongPassword: 'Wrong password.', tooMany: 'Too many attempts, wait a minute.', loginRequired: 'Session ended, reload the page.',
+    failed: 'The request failed.',
+  },
+};
+// permissions with their own checkbox: [command, text key]
+const PERMISSIONS = [['changelevel', 'permMap'], ['kick', 'permKick'], ['kill', 'permKill'], ['banid', 'permBan']];
+
 const $ = (id) => document.getElementById(id);
 let state;
+let roles = [];
+let activeRole = 0;
+let language = localStorage.getItem('panelLanguage') || (navigator.language.startsWith('tr') ? 'tr' : 'en');
+const t = (key) => TEXT[language][key] ?? TEXT[language].failed;
+
+function element(tag, properties = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children);
+  return node;
+}
 
 async function api(path, body) {
   const response = await fetch(path, body && {
@@ -86,47 +191,95 @@ async function api(path, body) {
 function fill(select, items, value, emptyText) {
   select.replaceChildren(new Option(emptyText, ''), ...items.map((i) => new Option(i.name, i.id)));
   // keep a saved id that Discord does not list right now, so saving does not erase it
-  if (value && !items.some((i) => i.id === value)) select.add(new Option(`bilinmiyor (${value})`, value));
+  if (value && !items.some((i) => i.id === value)) select.add(new Option(`${t('unknown')} (${value})`, value));
   select.value = value ?? '';
 }
 
 const guild = () => state.discord.guilds.find((g) => g.id === $('guildId').value);
 
-function addRole(role = { id: '', commands: [], say: false }) {
-  const row = document.createElement('div');
-  row.className = 'role';
-  const select = document.createElement('select');
-  fill(select, guild()?.roles ?? [], role.id, 'Rol seçin');
-  const commands = document.createElement('input');
-  commands.type = 'text';
-  commands.placeholder = 'changelevel, kick';
-  commands.value = role.commands.join(', ');
-  const say = document.createElement('input');
-  say.type = 'checkbox';
-  say.checked = role.say;
-  const sayLabel = document.createElement('label');
-  sayLabel.append(say, ' /soyle');
-  const remove = document.createElement('button');
-  remove.type = 'button';
-  remove.textContent = 'Sil';
-  remove.onclick = () => row.remove();
-  row.read = () => ({ id: select.value, commands: commands.value.split(',').map((c) => c.trim()).filter(Boolean), say: say.checked });
-  row.append(select, commands, sayLabel, remove);
-  $('roles').append(row);
+function showTab(name) {
+  for (const button of document.querySelectorAll('[data-tab]')) button.ariaSelected = button.dataset.tab === name;
+  for (const panel of document.querySelectorAll('[data-panel]')) panel.hidden = panel.dataset.panel !== name;
 }
 
-function renderGuild(config) {
+const roleName = (role) => guild()?.roles.find((r) => r.id === role.id)?.name ?? (role.id || t('newRole'));
+
+function renderRoles() {
+  activeRole = Math.max(0, Math.min(activeRole, roles.length - 1));
+  const tabs = roles.map((role, index) => element('button', {
+    type: 'button', role: 'tab', ariaSelected: index === activeRole, textContent: roleName(role),
+    onclick: () => { activeRole = index; renderRoles(); },
+  }));
+  tabs.push(element('button', {
+    type: 'button', textContent: t('addRole'),
+    onclick: () => { roles.push({ id: '', commands: [], say: false }); activeRole = roles.length - 1; renderRoles(); },
+  }));
+  $('roleTabs').replaceChildren(...tabs);
+  $('rolePanel').replaceChildren(...(roles.length ? rolePanel(roles[activeRole]) : []));
+}
+
+function option(titleKey, hintKey, checked, disabled, onchange) {
+  const box = element('input', { type: 'checkbox', checked, disabled, onchange: () => onchange(box.checked) });
+  return element('label', { className: 'option' }, box,
+    element('span', {}, t(titleKey), element('small', { textContent: t(hintKey) })));
+}
+
+function rolePanel(role) {
+  const select = element('select');
+  fill(select, guild()?.roles ?? [], role.id, t('pickRole'));
+  select.onchange = () => { role.id = select.value; renderRoles(); };
+
+  const full = role.commands.includes('*');
+  const toggle = (command) => (on) => {
+    role.commands = role.commands.filter((c) => c !== command);
+    if (on) role.commands.push(command);
+    renderRoles();
+  };
+  const grid = element('div', { className: 'grid' },
+    ...PERMISSIONS.map(([command, key]) =>
+      option(key, `${key}Hint`, full || role.commands.includes(command), full, toggle(command))),
+    option('permSay', 'permSayHint', role.say, false, (on) => { role.say = on; }),
+    option('permAll', 'permAllHint', full, false, toggle('*')));
+
+  const known = ['*', ...PERMISSIONS.map(([command]) => command)];
+  const other = element('input', {
+    type: 'text', placeholder: 'mp_timelimit, restart',
+    value: role.commands.filter((c) => !known.includes(c)).join(', '),
+    // no re-render here, that would take the focus away while typing
+    oninput: () => {
+      role.commands = [...role.commands.filter((c) => known.includes(c)),
+        ...other.value.split(/[\s,;]+/).filter(Boolean)];
+    },
+  });
+
+  return [
+    element('label', { className: 'row' }, element('span', { textContent: t('role') }), select),
+    grid,
+    element('label', {}, element('span', { className: 'hint', textContent: t('otherCommands') }), other),
+    element('p', {}, element('button', {
+      type: 'button', className: 'danger', textContent: t('removeRole'),
+      onclick: () => { roles.splice(activeRole, 1); renderRoles(); },
+    })),
+  ];
+}
+
+function renderChannels(config) {
   for (const select of document.querySelectorAll('[data-channel]')) {
-    fill(select, (guild()?.channels ?? []).map((c) => ({ id: c.id, name: `#${c.name}` })), config[select.id], '— yok —');
+    fill(select, (guild()?.channels ?? []).map((c) => ({ id: c.id, name: `#${c.name}` })), config[select.id], t('none'));
   }
-  $('roles').replaceChildren();
-  config.roles.forEach(addRole);
 }
 
 function renderStatus() {
-  $('discordState').textContent = state.discord.ready ? `Discord: ${state.discord.tag}` : 'Discord: bağlı değil';
+  $('discordDot').classList.toggle('on', state.discord.ready);
+  $('discordState').textContent = state.discord.ready ? state.discord.tag : t('disconnected');
+  $('gameDot').classList.toggle('on', state.game.connected);
   $('gameState').textContent = state.game.connected
-    ? `Oyun: bağlı ${state.game.info?.map ? `(${state.game.info.map})` : ''}` : 'Oyun: bağlı değil';
+    ? `${t('connected')}${state.game.info?.map ? ` · ${state.game.info.map}` : ''}` : t('disconnected');
+}
+
+function translate() {
+  document.documentElement.lang = $('language').value = language;
+  for (const node of document.querySelectorAll('[data-t]')) node.textContent = t(node.dataset.t);
 }
 
 async function load() {
@@ -140,11 +293,14 @@ async function load() {
   $('login').hidden = true;
   $('settings').hidden = false;
   const { config } = state;
-  fill($('guildId'), state.discord.guilds, config.guildId, '— seçin —');
-  renderGuild(config);
+  fill($('guildId'), state.discord.guilds, config.guildId, t('choose'));
+  renderChannels(config);
+  roles = config.roles.map((role) => ({ ...role, commands: [...role.commands] }));
+  renderRoles();
   for (const box of document.querySelectorAll('[data-event]')) box.checked = config.events[box.dataset.event];
   $('relayToGame').checked = config.relayToGame;
   $('publicStatus').checked = config.publicStatus;
+  $('botLanguage').value = config.language;
   renderStatus();
 }
 
@@ -152,32 +308,50 @@ $('login').onsubmit = async (event) => {
   event.preventDefault();
   try {
     await api('/api/login', { password: $('password').value });
+    $('loginMessage').textContent = '';
     await load();
   } catch (error) {
-    alert(error.message);
+    $('loginMessage').textContent = t(error.message);
   }
 };
 
+// only the texts change, unsaved choices stay
+$('language').onchange = () => {
+  language = $('language').value;
+  localStorage.setItem('panelLanguage', language);
+  translate();
+  $('message').textContent = '';
+  if (!state) return;
+  const channels = {};
+  for (const select of document.querySelectorAll('[data-channel]')) channels[select.id] = select.value;
+  fill($('guildId'), state.discord.guilds, $('guildId').value, t('choose'));
+  renderChannels(channels);
+  renderRoles();
+  renderStatus();
+};
+
+for (const button of document.querySelectorAll('[data-tab]')) button.onclick = () => showTab(button.dataset.tab);
+
 // channels and roles belong to one Discord server
-$('guildId').onchange = () => renderGuild({ roles: [] });
-$('addRole').onclick = () => addRole();
+$('guildId').onchange = () => { renderChannels({}); roles = []; renderRoles(); };
 
 $('settings').onsubmit = async (event) => {
   event.preventDefault();
   const config = {
     guildId: $('guildId').value,
+    language: $('botLanguage').value,
     relayToGame: $('relayToGame').checked,
     publicStatus: $('publicStatus').checked,
     events: Object.fromEntries([...document.querySelectorAll('[data-event]')].map((b) => [b.dataset.event, b.checked])),
-    roles: [...document.querySelectorAll('.role')].map((row) => row.read()),
+    roles,
   };
   for (const select of document.querySelectorAll('[data-channel]')) config[select.id] = select.value;
   try {
     await api('/api/config', config);
     await load();
-    $('message').textContent = 'Kaydedildi.';
+    $('message').textContent = t('saved');
   } catch (error) {
-    $('message').textContent = error.message;
+    $('message').textContent = t(error.message);
   }
 };
 
@@ -190,6 +364,8 @@ setInterval(async () => {
   } catch { /* shown on the next save */ }
 }, 5000);
 
+translate();
+showTab('general');
 load();
 </script>
 </body>

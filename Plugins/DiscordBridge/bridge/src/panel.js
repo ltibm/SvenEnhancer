@@ -44,22 +44,22 @@ export function createPanel({ password, store, game, bot }) {
       }
       // a JSON content type cannot be sent cross-site without a CORS preflight
       if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) {
-        return json(res, 415, { error: 'JSON gerekli' });
+        return json(res, 415, { error: 'json' });
       }
 
       if (req.method === 'POST' && req.url === '/api/login') {
-        if (failures >= 10) return json(res, 429, { error: 'Çok fazla deneme, bir dakika bekleyin.' });
+        if (failures >= 10) return json(res, 429, { error: 'tooMany' });
         const body = await readBody(req);
         if (!safeEqual(body?.password ?? '', password)) {
           failures++;
-          return json(res, 401, { error: 'Parola yanlış.' });
+          return json(res, 401, { error: 'wrongPassword' });
         }
         const id = randomBytes(32).toString('base64url');
         sessions.set(id, Date.now() + SESSION_MS);
         return json(res, 200, {}, { 'Set-Cookie': `session=${id}; HttpOnly; SameSite=Strict; Path=/` });
       }
 
-      if (!loggedIn(req)) return json(res, 401, { error: 'Giriş gerekli.' });
+      if (!loggedIn(req)) return json(res, 401, { error: 'loginRequired' });
 
       if (req.method === 'GET' && req.url === '/api/state') {
         return json(res, 200, {
@@ -71,10 +71,10 @@ export function createPanel({ password, store, game, bot }) {
       if (req.method === 'POST' && req.url === '/api/config') {
         return json(res, 200, { config: store.save(await readBody(req)) });
       }
-      return json(res, 404, { error: 'Bulunamadı.' });
+      return json(res, 404, { error: 'notFound' });
     } catch (error) {
       console.error(`[panel] ${error.message}`);
-      if (!res.headersSent) json(res, 400, { error: 'Geçersiz istek.' });
+      if (!res.headersSent) json(res, 400, { error: 'badRequest' });
     }
   });
 }

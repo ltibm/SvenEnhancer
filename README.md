@@ -26,6 +26,9 @@ supported console/server commands
 # REST(WebRequest) Support
 [SEE](https://github.com/ltibm/SvenEnhancer/blob/master/Rest.md)
 
+# Translations (multi language)
+[SEE](https://github.com/ltibm/SvenEnhancer/blob/master/Translations.md)
+
 # WebSocket Support
 Two-way, asynchronous client for `ws://` and `wss://`. Callbacks run on the game thread.
 [SEE](https://github.com/ltibm/SvenEnhancer/blob/master/WebSocket.md) and the [sample plugin](SamplePlugin/test_websocket.as).
@@ -77,6 +80,11 @@ void PluginInit()
 [SEE](https://github.com/ltibm/SvenEnhancer/blob/master/MySql.md)
 
 # Changelog
+## v1.27
+- Added translations: `SE_LANG`, `"Key".Tr(player, params)`, `SE.LangParam` and `%L` for `SE.Printf` / `SE.Sprintf`. See [Translations](Translations.md).
+- Fixed `SE.Interpolate` / `Fmt` scanning inserted values again: a value such as `{user}` could hang the server.
+- Added `SE.GetRawSayText()` (**1.27 and later**): inside a say hook, the chat text as the engine received it, before the game can cut trailing non ASCII letters.
+- DiscordBridge: Turkish letters at the end of a message are kept, map and player count in the bot status, English and Turkish, tabbed permissions in the panel.
 ## v1.26
 - MySQL now uses the MariaDB client library that ships with the game, no extra library is needed in `se_libs`.
 - Added query parameters (`@name`, `?`) and background queries (`ExecuteAsync`) to MySQL.

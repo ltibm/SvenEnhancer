@@ -1,4 +1,5 @@
-//Discord bridge: connects to Plugins/DiscordBridge/bridge over WebSocket (needs SvenEnhancer 1.20+).
+//Discord bridge: connects to Plugins/DiscordBridge/bridge over WebSocket.
+//WARNING: needs SvenEnhancer 1.27 or later (SE.GetRawSayText).
 //Settings: scripts/plugins/store/discordbridge.json
 const string CONFIG_FILE = "scripts/plugins/store/discordbridge.json";
 
@@ -49,6 +50,7 @@ void PluginInit()
 	});
 	g_Socket.OnMessage("cmd", @OnCommand);
 	g_Socket.OnMessage("status", @OnStatus);
+	g_Socket.OnMessage("info", @OnInfo);
 	g_Socket.OnMessage("players", @OnPlayers);
 	g_Socket.OnMessage("action", @OnAction);
 	g_Socket.OnClose(function(ws, code, reason) {
@@ -147,7 +149,7 @@ void OnCommand(WebSocketClient@ ws, JValue@ data)
 	command.Replace("\r", " ");
 	Log("command from " + data.GetString("user"));
 	g_EngineFuncs.ServerCommand(command + "\n");
-	Reply(ws, data, "Komut sunucu konsoluna iletildi.");
+	Reply(ws, data, Msg(data, "Komut sunucu konsoluna iletildi.", "Command sent to the server console."));
 }
 
 void OnStatus(WebSocketClient@ ws, JValue@ data)
@@ -169,6 +171,18 @@ void OnStatus(WebSocketClient@ ws, JValue@ data)
 void Reply(WebSocketClient@ ws, JValue@ request, const string&in text, bool ok = true)
 {
 	ws.Emit("result", dictionary = {{"id", request.GetString("id")}, {"ok", ok}, {"text", text}});
+}
+
+//reply texts follow the language the bridge asks for
+string Msg(JValue@ data, const string&in tr, const string&in en)
+{
+	return data.GetString("lang") == "en" ? en : tr;
+}
+
+//"players<TAB>max<TAB>map" for the bot status
+void OnInfo(WebSocketClient@ ws, JValue@ data)
+{
+	Reply(ws, data, "" + CountPlayers() + "\t" + g_Engine.maxClients + "\t" + string(g_Engine.mapname));
 }
 
 //one "userid<TAB>steamid<TAB>alive<TAB>name" line per player
@@ -211,11 +225,11 @@ void OnAction(WebSocketClient@ ws, JValue@ data)
 		string map = data.GetString("map");
 		if (!g_EngineFuncs.IsMapValid(map))
 		{
-			Reply(ws, data, "Harita sunucuda yok: " + map, false);
+			Reply(ws, data, Msg(data, "Harita sunucuda yok: ", "Map is not on the server: ") + map, false);
 			return;
 		}
 		g_EngineFuncs.ServerCommand("changelevel " + map + "\n");
-		Reply(ws, data, "Harita değiştiriliyor: " + map);
+		Reply(ws, data, Msg(data, "Harita değiştiriliyor: ", "Changing map: ") + map);
 		return;
 	}
 
@@ -223,7 +237,7 @@ void OnAction(WebSocketClient@ ws, JValue@ data)
 	CBasePlayer@ pPlayer = FindByUserId(userId);
 	if (pPlayer is null)
 	{
-		Reply(ws, data, "Oyuncu sunucuda değil.", false);
+		Reply(ws, data, Msg(data, "Oyuncu sunucuda değil.", "The player is not on the server."), false);
 		return;
 	}
 	string name = string(pPlayer.pev.netname);
@@ -232,11 +246,11 @@ void OnAction(WebSocketClient@ ws, JValue@ data)
 	{
 		if (!pPlayer.IsAlive())
 		{
-			Reply(ws, data, name + " zaten ölü.", false);
+			Reply(ws, data, name + Msg(data, " zaten ölü.", " is already dead."), false);
 			return;
 		}
 		pPlayer.Killed(pPlayer.pev, GIB_NORMAL);
-		Reply(ws, data, name + " öldürüldü.");
+		Reply(ws, data, name + Msg(data, " öldürüldü.", " was killed."));
 	}
 	else if (action == "kick")
 	{
@@ -245,7 +259,7 @@ void OnAction(WebSocketClient@ ws, JValue@ data)
 		reason.Replace("\"", " ");
 		reason.Replace("\n", " ");
 		g_EngineFuncs.ServerCommand("kick #" + userId + " \"" + reason + "\"\n");
-		Reply(ws, data, name + " için kick komutu iletildi.");
+		Reply(ws, data, Msg(data, name + " için kick komutu iletildi.", "Kick sent for " + name + "."));
 	}
 	else if (action == "ban")
 	{
@@ -254,10 +268,11 @@ void OnAction(WebSocketClient@ ws, JValue@ data)
 		//permanent bans are kept in banned.cfg
 		if (minutes == 0)
 			g_EngineFuncs.ServerCommand("writeid\n");
-		Reply(ws, data, name + " için ban komutu iletildi (" + (minutes == 0 ? "kalıcı" : "" + minutes + " dakika") + ").");
+		string duration = minutes == 0 ? Msg(data, "kalıcı", "permanent") : "" + minutes + Msg(data, " dakika", " minutes");
+		Reply(ws, data, Msg(data, name + " için ban komutu iletildi", "Ban sent for " + name) + " (" + duration + ").");
 	}
 	else
-		Reply(ws, data, "Bilinmeyen işlem.", false);
+		Reply(ws, data, Msg(data, "Bilinmeyen işlem.", "Unknown action."), false);
 }
 
 int CountPlayers()
@@ -280,9 +295,15 @@ HookReturnCode ClientSay(SayParameters@ pParams)
 	if (pPlayer is null || args.ArgC() == 0 || pParams.GetSayType() != CLIENTSAY_SAY)
 		return HOOK_CONTINUE;
 
-	string text = args[0];
-	for (int i = 1; i < args.ArgC(); i++)
-		text += " " + args[i];
+	//SE.GetRawSayText: SvenEnhancer 1.27 and later.
+	//the raw text first: the arguments can lose trailing non ASCII letters such as "ı"
+	string text = SE.GetRawSayText();
+	if (text.IsEmpty())
+	{
+		text = args[0];
+		for (int i = 1; i < args.ArgC(); i++)
+			text += " " + args[i];
+	}
 	//"/..." lines are commands of other plugins and may hold secrets
 	if (text.IsEmpty() || text.StartsWith("/"))
 		return HOOK_CONTINUE;

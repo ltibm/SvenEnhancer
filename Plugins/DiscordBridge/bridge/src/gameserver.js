@@ -89,12 +89,12 @@ export class GameServer extends EventEmitter {
     return true;
   }
 
-  /** Sends an event and waits for the "result" with the same id. */
+  /** Sends an event and waits for the "result" with the same id. A failure without text has a "code". */
   request(event, data = {}, timeoutMs = this.requestTimeoutMs) {
     const id = randomUUID();
     return new Promise((resolve) => {
       if (!this.send(event, { ...data, id })) {
-        resolve({ ok: false, text: 'Oyun sunucusu bağlı değil.' });
+        resolve({ ok: false, code: 'offline', text: '' });
         return;
       }
       const done = (result) => {
@@ -103,7 +103,7 @@ export class GameServer extends EventEmitter {
         resolve(result);
       };
       const timer = setTimeout(
-        () => done({ ok: false, text: 'Oyun sunucusu yanıt vermedi (harita değişiyor olabilir).' }),
+        () => done({ ok: false, code: 'timeout', text: '' }),
         timeoutMs,
       );
       this.#pending.set(id, done);

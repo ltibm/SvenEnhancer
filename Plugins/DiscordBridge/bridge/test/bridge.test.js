@@ -10,7 +10,8 @@ import { checkCommand } from '../src/permissions.js';
 import { toGameText, formatEvent } from '../src/text.js';
 import { GameServer } from '../src/gameserver.js';
 import { createPanel } from '../src/panel.js';
-import { ACTIONS, isMapName, parsePlayers } from '../src/players.js';
+import { ACTIONS, isMapName, parseInfo, parsePlayers } from '../src/players.js';
+import { replyLanguage, t } from '../src/i18n.js';
 
 const TOKEN = 'test-token-0123456789';
 const config = sanitizeConfig({ roles: [
@@ -84,4 +85,22 @@ test('player lines are parsed and actions need their permission', () => {
   assert.equal(checkCommand(config, ['111111'], `${ACTIONS.kick.command} #3`).ok, true);
   assert.equal(isMapName('svencoop1'), true);
   assert.equal(isMapName('a; quit'), false);
+});
+
+test('typed permissions are normalized and refusals say what is missing', () => {
+  const typed = sanitizeConfig({ roles: [{ id: '333333', commands: ['changelevel kick', '/Kill;banid'] }] });
+  assert.deepEqual(typed.roles[0].commands, ['changelevel', 'kick', 'kill', 'banid']);
+  assert.deepEqual(checkCommand(config, ['999999'], 'kick #1'), { ok: false, key: 'noRole', vars: {} });
+  const refused = checkCommand(config, ['111111'], 'kill #1');
+  assert.match(t('en', refused.key, refused.vars), /"kill".*changelevel, kick/);
+});
+
+test('both languages have the same texts', () => {
+  for (const key of ['joined', 'noPermission', 'presence', 'ban0']) assert.notEqual(t('en', key), t('tr', key));
+  assert.equal(replyLanguage('auto', 'tr'), 'tr');
+  assert.equal(replyLanguage('auto', 'de'), 'en');
+  assert.equal(replyLanguage('en', 'tr'), 'en');
+  assert.match(formatEvent('join', { name: 'a', steamid: 'b', players: 2 }, 'en'), /joined.*2 players/);
+  assert.deepEqual(parseInfo('3\t32\tstadium4'), { count: 3, max: 32, map: 'stadium4' });
+  assert.equal(parseInfo('Unknown'), null);
 });
